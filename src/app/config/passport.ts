@@ -18,9 +18,10 @@ passport.use(
             if (!isUserExist) {
                 return done(null, false, { message: "User does not exist" })
             }
-            if (!isUserExist.isVerified) {
-                return done("User is not verified")
-            }
+            // Verification check removed - will be added later
+            // if (!isUserExist.isVerified) {
+            //     return done("User is not verified")
+            // }
             if (isUserExist.isActive === IsActive.BLOCKED || isUserExist.isActive === IsActive.INACTIVE) {
                 return done(`User is ${isUserExist.isActive}`)
             }
@@ -61,9 +62,10 @@ passport.use(
                 }
 
                 let isUserExist = await User.findOne({ email })
-                if (isUserExist && !isUserExist.isVerified) {
-                    return done(null, false, {message: "User is not verified"})
-                }
+                // Verification check removed - will be added later
+                // if (isUserExist && !isUserExist.isVerified) {
+                //     return done(null, false, {message: "User is not verified"})
+                // }
                 if (isUserExist && (isUserExist.isActive === IsActive.BLOCKED || isUserExist.isActive === IsActive.INACTIVE)) {
                     return done(`User is ${isUserExist.isActive}`)
                 }

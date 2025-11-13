@@ -17,13 +17,35 @@ app.use(expressSession({
     resave: false,
     saveUninitialized: false,
 }))
-app.use(express.json())
-app.use(express.urlencoded({ extended: true }))
+// Increase payload limits for file uploads
+app.use(express.json({ limit: '50mb' }))
+app.use(express.urlencoded({ extended: true, limit: '50mb' }))
 app.set("trust proxy",1)
-app.use(cors({
-    origin: envVars.FRONTEND_URL,
-    credentials: true
-}))
+
+// CORS configuration
+const corsOptions = {
+    origin: function (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) {
+        // Allow requests with no origin (like mobile apps or Postman)
+        if (!origin) return callback(null, true);
+        
+        // In development, allow all origins
+        if (envVars.NODE_ENV === 'development') {
+            return callback(null, true);
+        }
+        
+        // In production, only allow frontend URL
+        if (origin === envVars.FRONTEND_URL) {
+            return callback(null, true);
+        }
+        
+        callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
+app.use(cors(corsOptions));
 
 app.use(cookieParser())
 app.use(passport.initialize())
