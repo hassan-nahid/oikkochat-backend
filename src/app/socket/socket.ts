@@ -65,7 +65,7 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             user.friends.forEach((friendId) => {
                 const friendSocketId = onlineUsers.get(friendId.toString());
                 if (friendSocketId) {
-                    io.to(friendSocketId).emit("user-online", { 
+                    io.to(friendSocketId).emit("user-online", {
                         userId,
                         timestamp: new Date()
                     });
@@ -81,9 +81,9 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             const onlineFriendsList = user.friends
                 .map(f => f.toString())
                 .filter(fId => onlineUsers.has(fId));
-            
-            socket.emit("online-friends-list", { 
-                onlineFriends: onlineFriendsList 
+
+            socket.emit("online-friends-list", {
+                onlineFriends: onlineFriendsList
             });
         }
 
@@ -106,14 +106,14 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 const receiverSocketId = onlineUsers.get(data.receiverId);
                 if (receiverSocketId) {
                     io.to(receiverSocketId).emit("new-message", message);
-                    
+
                     // Auto-mark as delivered if receiver is online
                     setTimeout(async () => {
                         const { Message } = await import("../modules/message/message.model");
                         await Message.findByIdAndUpdate(message._id, {
                             status: MessageStatus.DELIVERED
                         });
-                        
+
                         socket.emit("message-status-update", {
                             messageId: message._id,
                             status: MessageStatus.DELIVERED
@@ -129,7 +129,7 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         socket.on("typing", (data: { receiverId: string }) => {
             const receiverSocketId = onlineUsers.get(data.receiverId);
             if (receiverSocketId) {
-                io.to(receiverSocketId).emit("user-typing", { 
+                io.to(receiverSocketId).emit("user-typing", {
                     userId,
                     timestamp: new Date()
                 });
@@ -144,7 +144,7 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 // Auto-stop typing after 3 seconds of inactivity
                 const timeout = setTimeout(() => {
                     if (receiverSocketId) {
-                        io.to(receiverSocketId).emit("user-stop-typing", { 
+                        io.to(receiverSocketId).emit("user-stop-typing", {
                             userId,
                             timestamp: new Date()
                         });
@@ -160,7 +160,7 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         socket.on("stop-typing", (data: { receiverId: string }) => {
             const receiverSocketId = onlineUsers.get(data.receiverId);
             if (receiverSocketId) {
-                io.to(receiverSocketId).emit("user-stop-typing", { 
+                io.to(receiverSocketId).emit("user-stop-typing", {
                     userId,
                     timestamp: new Date()
                 });
@@ -233,8 +233,50 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             socket.emit("user-online-status", {
                 userId: data.userId,
                 isOnline,
-                timestamp: new Date()
             });
+        });
+
+        // WebRTC Signaling Events
+        socket.on("call-user", (data: { userToCall: string; signalData: any; from: string; name: string; callType: 'video' | 'audio' }) => {
+            console.log(`📞 Call initiated from ${data.from} to ${data.userToCall}`);
+            const receiverSocketId = onlineUsers.get(data.userToCall);
+            if (receiverSocketId) {
+                io.to(receiverSocketId).emit("call-user", {
+                    signal: data.signalData,
+                    from: data.from,
+                    name: data.name,
+                    callType: data.callType
+                });
+                console.log(`✅ Call signal sent to ${receiverSocketId}`);
+            } else {
+                console.log(`❌ User ${data.userToCall} not found in online users`);
+            }
+        });
+
+        socket.on("answer-call", (data: { to: string; signal: any }) => {
+            console.log(`📞 Call answered by ${userId} to ${data.to}`);
+            const callerSocketId = onlineUsers.get(data.to);
+            if (callerSocketId) {
+                io.to(callerSocketId).emit("call-accepted", data.signal);
+                console.log(`✅ Answer signal sent to ${callerSocketId}`);
+            } else {
+                console.log(`❌ Caller ${data.to} not found in online users`);
+            }
+        });
+
+        socket.on("ice-candidate", (data: { to: string; candidate: any }) => {
+            const targetSocketId = onlineUsers.get(data.to);
+            if (targetSocketId) {
+                io.to(targetSocketId).emit("ice-candidate", { candidate: data.candidate });
+            }
+        });
+
+        socket.on("end-call", (data: { to: string }) => {
+            console.log(`📞 Call ended by ${userId} for ${data.to}`);
+            const targetSocketId = onlineUsers.get(data.to);
+            if (targetSocketId) {
+                io.to(targetSocketId).emit("end-call");
+            }
         });
 
         // Handle disconnect

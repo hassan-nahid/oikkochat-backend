@@ -10,18 +10,18 @@ import { getIO, getOnlineUserSocketId } from "../../socket/socket";
 const sendMessage = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
     const decodedToken = req.user as JwtPayload
     const { receiverId, content } = req.body
-    
-    
+
+
     const result = await MessageService.sendMessage(decodedToken.userId, receiverId, content)
 
 
     // Emit socket event to receiver if online
     try {
         const io = getIO();
-        
+
         if (io) {
             const receiverSocketId = getOnlineUserSocketId(receiverId);
-            
+
             if (receiverSocketId) {
                 io.to(receiverSocketId).emit('new-message', result);
             } else {
@@ -131,12 +131,12 @@ const markAsRead = catchAsync(async (req: Request, res: Response, next: NextFunc
             // Get the conversation to find the other user
             const Conversation = require('./conversation.model').default;
             const conversation = await Conversation.findById(conversationId);
-            
+
             if (conversation) {
                 const otherUserId = conversation.participants.find(
                     (p: any) => p.toString() !== decodedToken.userId
                 );
-                
+
                 if (otherUserId) {
                     const otherUserSocketId = getOnlineUserSocketId(otherUserId.toString());
                     if (otherUserSocketId) {
