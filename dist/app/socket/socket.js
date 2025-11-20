@@ -239,8 +239,48 @@ const initializeSocket = (httpServer) => {
             socket.emit("user-online-status", {
                 userId: data.userId,
                 isOnline,
-                timestamp: new Date()
             });
+        });
+        // WebRTC Signaling Events
+        socket.on("call-user", (data) => {
+            console.log(`📞 Call initiated from ${data.from} to ${data.userToCall}`);
+            const receiverSocketId = onlineUsers.get(data.userToCall);
+            if (receiverSocketId) {
+                io.to(receiverSocketId).emit("call-user", {
+                    signal: data.signalData,
+                    from: data.from,
+                    name: data.name,
+                    callType: data.callType
+                });
+                console.log(`✅ Call signal sent to ${receiverSocketId}`);
+            }
+            else {
+                console.log(`❌ User ${data.userToCall} not found in online users`);
+            }
+        });
+        socket.on("answer-call", (data) => {
+            console.log(`📞 Call answered by ${userId} to ${data.to}`);
+            const callerSocketId = onlineUsers.get(data.to);
+            if (callerSocketId) {
+                io.to(callerSocketId).emit("call-accepted", data.signal);
+                console.log(`✅ Answer signal sent to ${callerSocketId}`);
+            }
+            else {
+                console.log(`❌ Caller ${data.to} not found in online users`);
+            }
+        });
+        socket.on("ice-candidate", (data) => {
+            const targetSocketId = onlineUsers.get(data.to);
+            if (targetSocketId) {
+                io.to(targetSocketId).emit("ice-candidate", { candidate: data.candidate });
+            }
+        });
+        socket.on("end-call", (data) => {
+            console.log(`📞 Call ended by ${userId} for ${data.to}`);
+            const targetSocketId = onlineUsers.get(data.to);
+            if (targetSocketId) {
+                io.to(targetSocketId).emit("end-call");
+            }
         });
         // Handle disconnect
         socket.on("disconnect", () => __awaiter(void 0, void 0, void 0, function* () {
