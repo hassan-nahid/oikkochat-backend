@@ -52,6 +52,8 @@ export const initializeSocket = (httpServer: HTTPServer) => {
 
         // Add user to online users
         onlineUsers.set(userId, socket.id);
+        console.log(`✅ User ${userId} connected with socket ${socket.id}`);
+        console.log(`📊 Total online users: ${onlineUsers.size}`);
 
         // Update user online status in database
         await User.findByIdAndUpdate(userId, {
@@ -255,12 +257,16 @@ export const initializeSocket = (httpServer: HTTPServer) => {
 
         socket.on("answer-call", (data: { to: string; signal: any }) => {
             console.log(`📞 Call answered by ${userId} to ${data.to}`);
+            console.log(`📊 Current onlineUsers:`, Array.from(onlineUsers.entries()));
+            console.log(`🔍 Looking for caller ${data.to} in onlineUsers`);
+
             const callerSocketId = onlineUsers.get(data.to);
             if (callerSocketId) {
                 io.to(callerSocketId).emit("call-accepted", data.signal);
                 console.log(`✅ Answer signal sent to ${callerSocketId}`);
             } else {
                 console.log(`❌ Caller ${data.to} not found in online users`);
+                console.log(`❌ Available user IDs:`, Array.from(onlineUsers.keys()));
             }
         });
 
@@ -281,11 +287,12 @@ export const initializeSocket = (httpServer: HTTPServer) => {
 
         // Handle disconnect
         socket.on("disconnect", async () => {
-            // eslint-disable-next-line no-console
-            console.log(`❌ User disconnected: ${userId}`);
+            console.log(`👋 User ${userId} disconnecting from socket ${socket.id}`);
 
-            // Remove from online users
+            // Remove user from online users
             onlineUsers.delete(userId);
+            console.log(`✅ User ${userId} removed from onlineUsers`);
+            console.log(`📊 Total online users: ${onlineUsers.size}`);
 
             // Clear any typing timeouts for this user
             typingTimeouts.forEach((timeout, key) => {

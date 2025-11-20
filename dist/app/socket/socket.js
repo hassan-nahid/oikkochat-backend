@@ -88,6 +88,8 @@ const initializeSocket = (httpServer) => {
         // eslint-disable-next-line no-console
         // Add user to online users
         onlineUsers.set(userId, socket.id);
+        console.log(`✅ User ${userId} connected with socket ${socket.id}`);
+        console.log(`📊 Total online users: ${onlineUsers.size}`);
         // Update user online status in database
         yield user_model_1.User.findByIdAndUpdate(userId, {
             isOnline: true,
@@ -260,6 +262,8 @@ const initializeSocket = (httpServer) => {
         });
         socket.on("answer-call", (data) => {
             console.log(`📞 Call answered by ${userId} to ${data.to}`);
+            console.log(`📊 Current onlineUsers:`, Array.from(onlineUsers.entries()));
+            console.log(`🔍 Looking for caller ${data.to} in onlineUsers`);
             const callerSocketId = onlineUsers.get(data.to);
             if (callerSocketId) {
                 io.to(callerSocketId).emit("call-accepted", data.signal);
@@ -267,6 +271,7 @@ const initializeSocket = (httpServer) => {
             }
             else {
                 console.log(`❌ Caller ${data.to} not found in online users`);
+                console.log(`❌ Available user IDs:`, Array.from(onlineUsers.keys()));
             }
         });
         socket.on("ice-candidate", (data) => {
@@ -284,10 +289,11 @@ const initializeSocket = (httpServer) => {
         });
         // Handle disconnect
         socket.on("disconnect", () => __awaiter(void 0, void 0, void 0, function* () {
-            // eslint-disable-next-line no-console
-            console.log(`❌ User disconnected: ${userId}`);
-            // Remove from online users
+            console.log(`👋 User ${userId} disconnecting from socket ${socket.id}`);
+            // Remove user from online users
             onlineUsers.delete(userId);
+            console.log(`✅ User ${userId} removed from onlineUsers`);
+            console.log(`📊 Total online users: ${onlineUsers.size}`);
             // Clear any typing timeouts for this user
             typingTimeouts.forEach((timeout, key) => {
                 if (key.startsWith(`${userId}-`)) {
