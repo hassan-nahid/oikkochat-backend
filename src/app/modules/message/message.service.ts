@@ -1,150 +1,290 @@
 import AppError from "../../errorHelpers/AppError";
 import httpStatus from "http-status-codes";
+import { Types } from "mongoose";
 import { Message } from "./message.model";
 import { Conversation } from "../conversation/conversation.model";
-import { IMessage, MessageType, MessageStatus } from "./message.interface";
+import { ConversationType } from "../conversation/conversation.interface";
+import { ConversationService } from "../conversation/conversation.service";
+import { IMessageEncryption, IMessageFileMetadata, MessageType, MessageStatus } from "./message.interface";
 import { User } from "../user/user.model";
-import { uploadBufferToCloudinary } from "../../config/cloudinary.config";
 
-// Get or create conversation between two users
+// Get or create a direct conversation between two users
 const getOrCreateConversation = async (userId1: string, userId2: string) => {
-    // Find existing conversation
     let conversation = await Conversation.findOne({
-        participants: { $all: [userId1, userId2] }
-    })
+        type: { $ne: ConversationType.GROUP },
+        participants: { $all: [userId1, userId2], $size: 2 },
+    });
 
-    // If no conversation exists, create one
     if (!conversation) {
         conversation = await Conversation.create({
+            type: ConversationType.DIRECT,
             participants: [userId1, userId2],
             unreadCount: {
                 [userId1]: 0,
-                [userId2]: 0
+                [userId2]: 0,
             },
             isArchived: {
                 [userId1]: false,
-                [userId2]: false
-            }
-        })
+                [userId2]: false,
+            },
+        });
     }
 
-    return conversation
+    return conversation;
+};
+
+interface SendMessageOptions {
+    receiverId?: string;
+    conversationId?: string;
+    content: string;
+    replyTo?: string;
+    isEncrypted?: boolean;
+    encryption?: IMessageEncryption;
+    messageType?: MessageType;
 }
 
-// Send text message
-const sendMessage = async (senderId: string, receiverId: string, content: string) => {
-    // Verify both users exist and are friends
+const resolveTargetConversation = async (
+    senderId: string,
+    receiverId?: string,
+    conversationId?: string
+) => {
+    if (conversationId) {
+        const conversation = await Conversation.findById(conversationId);
+        if (!conversation) {
+            throw new AppError(httpStatus.NOT_FOUND, "Conversation not found");
+        }
+        const isMember = conversation.participants.some((p) => p.toString() === senderId);
+        if (!isMember) {
+            throw new AppError(httpStatus.FORBIDDEN, "You are not a member of this conversation");
+        }
+
+        let resolvedReceiverId: string | undefined = receiverId;
+        if ((conversation.type || ConversationType.DIRECT) === ConversationType.DIRECT) {
+            resolvedReceiverId = conversation.participants
+                .find((p) => p.toString() !== senderId)
+                ?.toString();
+        }
+
+        return { conversation, resolvedReceiverId };
+    }
+
+    if (!receiverId) {
+        throw new AppError(httpStatus.BAD_REQUEST, "Either receiverId or conversationId is required");
+    }
+
     const [sender, receiver] = await Promise.all([
         User.findById(senderId),
-        User.findById(receiverId)
-    ])
+        User.findById(receiverId),
+    ]);
 
     if (!sender || !receiver) {
-        throw new AppError(httpStatus.NOT_FOUND, "User not found")
+        throw new AppError(httpStatus.NOT_FOUND, "User not found");
     }
 
-    // Check if they are friends
-    if (!sender.friends?.includes(receiverId as any)) {
-        throw new AppError(httpStatus.FORBIDDEN, "You can only message your friends")
+    if (!sender.friends?.some((f) => f.toString() === receiverId)) {
+        throw new AppError(httpStatus.FORBIDDEN, "You can only message your friends");
     }
 
-    // Check if blocked
-    if (sender.blockedUsers?.includes(receiverId as any) || receiver.blockedUsers?.includes(senderId as any)) {
-        throw new AppError(httpStatus.FORBIDDEN, "Cannot send message")
+    if (
+        sender.blockedUsers?.some((b) => b.toString() === receiverId) ||
+        receiver.blockedUsers?.some((b) => b.toString() === senderId)
+    ) {
+        throw new AppError(httpStatus.FORBIDDEN, "Cannot send message");
     }
 
-    // Get or create conversation
-    const conversation = await getOrCreateConversation(senderId, receiverId)
+    const conversation = await getOrCreateConversation(senderId, receiverId);
+    return { conversation, resolvedReceiverId: receiverId };
+};
 
-    // Create message
+// Send text / encrypted / call-log message (direct or group)
+const sendMessage = async (
+    senderId: string,
+    receiverIdOrOptions: string | SendMessageOptions,
+    contentArg?: string
+) => {
+    const options: SendMessageOptions =
+        typeof receiverIdOrOptions === "string"
+            ? { receiverId: receiverIdOrOptions, content: contentArg || "" }
+            : receiverIdOrOptions;
+
+    const { conversation, resolvedReceiverId } = await resolveTargetConversation(
+        senderId,
+        options.receiverId,
+        options.conversationId
+    );
+
     const message = await Message.create({
         conversationId: conversation._id,
         sender: senderId,
-        receiver: receiverId,
-        messageType: MessageType.TEXT,
-        content,
-        status: MessageStatus.SENT
-    })
+        ...(resolvedReceiverId ? { receiver: resolvedReceiverId } : {}),
+        messageType: options.messageType || MessageType.TEXT,
+        content: options.content,
+        isEncrypted: Boolean(options.isEncrypted),
+        ...(options.encryption ? { encryption: options.encryption } : {}),
+        ...(options.replyTo ? { replyTo: new Types.ObjectId(options.replyTo) } : {}),
+        status: MessageStatus.SENT,
+        readBy: [{ userId: new Types.ObjectId(senderId), readAt: new Date() }],
+    });
 
-    // Update conversation
+    // Increment unreadCount for all participants except sender
+    const incPayload: Record<string, number> = {};
+    conversation.participants.forEach((p) => {
+        const pid = p.toString();
+        if (pid !== senderId) {
+            incPayload[`unreadCount.${pid}`] = 1;
+        }
+    });
+
     await Conversation.findByIdAndUpdate(conversation._id, {
         lastMessage: message._id,
         lastMessageAt: new Date(),
-        $inc: { [`unreadCount.${receiverId}`]: 1 }
-    })
+        ...(Object.keys(incPayload).length > 0 ? { $inc: incPayload } : {}),
+    });
 
-    // Populate sender info
-    await message.populate('sender', 'name username picture')
+    await message.populate([
+        { path: "sender", select: "name username picture" },
+        {
+            path: "replyTo",
+            select: "content messageType fileName sender isEncrypted encryption isDeletedForEveryone",
+            populate: { path: "sender", select: "name username" },
+        },
+    ]);
 
-    return message
-}
+    return message;
+};
 
-// Send file message
+// Send file / media / voice message (direct or group, optional E2EE)
 const sendFileMessage = async (
     senderId: string,
-    receiverId: string,
+    target: { receiverId?: string; conversationId?: string },
     file: Express.Multer.File,
-    messageType: MessageType
+    messageType: MessageType,
+    extra?: {
+        content?: string;
+        replyTo?: string;
+        isEncrypted?: boolean;
+        encryption?: IMessageEncryption;
+        fileMetadata?: IMessageFileMetadata;
+    }
 ) => {
-    // Verify both users exist and are friends
-    const [sender, receiver] = await Promise.all([
-        User.findById(senderId),
-        User.findById(receiverId)
-    ])
+    const { conversation, resolvedReceiverId } = await resolveTargetConversation(
+        senderId,
+        target.receiverId,
+        target.conversationId
+    );
 
-    if (!sender || !receiver) {
-        throw new AppError(httpStatus.NOT_FOUND, "User not found")
-    }
-
-    if (!sender.friends?.includes(receiverId as any)) {
-        throw new AppError(httpStatus.FORBIDDEN, "You can only message your friends")
-    }
-
-    if (sender.blockedUsers?.includes(receiverId as any) || receiver.blockedUsers?.includes(senderId as any)) {
-        throw new AppError(httpStatus.FORBIDDEN, "Cannot send message")
-    }
-
-    // File is already uploaded to Cloudinary by multer CloudinaryStorage
-    // Get the URL from the file object
     const fileUrl = (file as any).path || (file as any).url;
-    
     if (!fileUrl) {
-        throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, "File upload failed")
+        throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, "File upload failed");
     }
 
-    // Get or create conversation
-    const conversation = await getOrCreateConversation(senderId, receiverId)
-
-    // Create message
     const message = await Message.create({
         conversationId: conversation._id,
         sender: senderId,
-        receiver: receiverId,
+        ...(resolvedReceiverId ? { receiver: resolvedReceiverId } : {}),
         messageType,
-        fileUrl: fileUrl,
+        content: extra?.content,
+        fileUrl,
         fileName: file.originalname,
         fileSize: file.size,
-        status: MessageStatus.SENT
-    })
+        fileMetadata: {
+            mimeType: extra?.fileMetadata?.mimeType || file.mimetype,
+            iv: extra?.fileMetadata?.iv,
+            duration: extra?.fileMetadata?.duration,
+        },
+        isEncrypted: Boolean(extra?.isEncrypted),
+        ...(extra?.encryption ? { encryption: extra.encryption } : {}),
+        ...(extra?.replyTo ? { replyTo: new Types.ObjectId(extra.replyTo) } : {}),
+        status: MessageStatus.SENT,
+        readBy: [{ userId: new Types.ObjectId(senderId), readAt: new Date() }],
+    });
 
-    // Update conversation
+    const incPayload: Record<string, number> = {};
+    conversation.participants.forEach((p) => {
+        const pid = p.toString();
+        if (pid !== senderId) {
+            incPayload[`unreadCount.${pid}`] = 1;
+        }
+    });
+
     await Conversation.findByIdAndUpdate(conversation._id, {
         lastMessage: message._id,
         lastMessageAt: new Date(),
-        $inc: { [`unreadCount.${receiverId}`]: 1 }
-    })
+        ...(Object.keys(incPayload).length > 0 ? { $inc: incPayload } : {}),
+    });
 
-    await message.populate('sender', 'name username picture')
+    await message.populate([
+        { path: "sender", select: "name username picture" },
+        {
+            path: "replyTo",
+            select: "content messageType fileName sender isEncrypted encryption isDeletedForEveryone",
+            populate: { path: "sender", select: "name username" },
+        },
+    ]);
 
-    return message
-}
+    return message;
+};
 
-// Get messages in a conversation
+// Get messages by conversationId (works for BOTH direct and group chats)
+const getMessagesByConversationId = async (
+    userId: string,
+    conversationId: string,
+    page = 1,
+    limit = 50
+) => {
+    const conversation = await Conversation.findById(conversationId);
+    if (!conversation) {
+        throw new AppError(httpStatus.NOT_FOUND, "Conversation not found");
+    }
+
+    const isMember = conversation.participants.some((p) => p.toString() === userId);
+    if (!isMember) {
+        throw new AppError(httpStatus.FORBIDDEN, "You are not a member of this conversation");
+    }
+
+    const skip = (page - 1) * limit;
+
+    const [messages, total] = await Promise.all([
+        Message.find({
+            conversationId: conversation._id,
+            deletedBy: { $ne: userId },
+        })
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .populate("sender", "name username picture")
+            .populate("receiver", "name username picture")
+            .populate({
+                path: "replyTo",
+                select: "content messageType fileName sender isEncrypted encryption isDeletedForEveryone",
+                populate: { path: "sender", select: "name username" },
+            })
+            .lean(),
+        Message.countDocuments({
+            conversationId: conversation._id,
+            deletedBy: { $ne: userId },
+        }),
+    ]);
+
+    messages.reverse();
+
+    return {
+        data: messages,
+        meta: {
+            page,
+            limit,
+            total,
+            totalPage: Math.ceil(total / limit),
+        },
+    };
+};
+
+// Get direct messages by otherUserId (backward-compatible)
 const getMessages = async (userId: string, otherUserId: string, page = 1, limit = 50) => {
-    // Check if conversation exists
     const conversation = await Conversation.findOne({
-        participants: { $all: [userId, otherUserId] }
-    })
+        type: { $ne: ConversationType.GROUP },
+        participants: { $all: [userId, otherUserId], $size: 2 },
+    });
 
     if (!conversation) {
         return {
@@ -153,171 +293,142 @@ const getMessages = async (userId: string, otherUserId: string, page = 1, limit 
                 page,
                 limit,
                 total: 0,
-                totalPage: 0
-            }
-        }
+                totalPage: 0,
+            },
+        };
     }
 
-    const skip = (page - 1) * limit
+    return getMessagesByConversationId(userId, conversation._id.toString(), page, limit);
+};
 
-    // Get messages
-    const messages = await Message.find({
-        conversationId: conversation._id,
-        deletedBy: { $ne: userId }
-    })
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .populate('sender', 'name username picture')
-        .populate('receiver', 'name username picture')
-        .lean()
-
-    const total = await Message.countDocuments({
-        conversationId: conversation._id,
-        deletedBy: { $ne: userId }
-    })
-
-    // Reverse to show oldest first
-    messages.reverse()
-
-    return {
-        data: messages,
-        meta: {
-            page,
-            limit,
-            total,
-            totalPage: Math.ceil(total / limit)
-        }
-    }
-}
-
-// Get all conversations for a user
+// Get all conversations (direct + group)
 const getConversations = async (userId: string) => {
-    try {
-        // Simple query - just find conversations where user is a participant
-        const conversations = await Conversation.find({
-            participants: userId
-        })
-            .sort({ lastMessageAt: -1 })
-            .populate({
-                path: 'participants',
-                select: 'name username picture isOnline lastSeen'
-            })
-            .populate({
-                path: 'lastMessage',
-                select: 'content messageType createdAt sender'
-            })
-            .lean()
-            .exec()
+    return ConversationService.getUserConversations(userId);
+};
 
-        // If no conversations, return empty array
-        if (!conversations || conversations.length === 0) {
-            return []
-        }
-
-
-        // Format response
-        const formattedConversations = conversations.map(conv => {
-            // Find the other user (not the current user)
-            const participants = conv.participants as any[]
-            const otherUser = participants.find(
-                (p: any) => p && p._id && p._id.toString() !== userId.toString()
-            )
-            
-            // Get unread count for this user - handle both Map and Object
-            let unreadCount = 0
-            if (conv.unreadCount) {
-                if (conv.unreadCount instanceof Map) {
-                    unreadCount = conv.unreadCount.get(userId) || 0
-                } else {
-                    const unreadObj = conv.unreadCount as any
-                    unreadCount = unreadObj[userId] || 0
-                }
-            }
-
-            return {
-                _id: conv._id,
-                otherUser,
-                lastMessage: conv.lastMessage || null,
-                lastMessageAt: conv.lastMessageAt || conv.createdAt,
-                unreadCount,
-                createdAt: conv.createdAt,
-                updatedAt: conv.updatedAt
-            }
-        })
-
-        return formattedConversations
-    } catch (error: any) {
-        console.error('❌ Error in getConversations:', error.message)
-        console.error('Full error:', error)
-        // Don't throw, just return empty array
-        return []
-    }
-}
-
-// Mark messages as read
+// Mark conversation messages as read
 const markAsRead = async (userId: string, conversationId: string) => {
-    const conversation = await Conversation.findOne({
-        _id: conversationId,
-        participants: userId
-    })
-
+    const conversation = await Conversation.findById(conversationId);
     if (!conversation) {
-        throw new AppError(httpStatus.NOT_FOUND, "Conversation not found")
+        throw new AppError(httpStatus.NOT_FOUND, "Conversation not found");
     }
 
-    // Update all unread messages where current user is the receiver
-    const result = await Message.updateMany(
+    const now = new Date();
+
+    await Message.updateMany(
         {
             conversationId,
-            receiver: userId,
-            status: { $in: [MessageStatus.SENT, MessageStatus.DELIVERED] }  // Update SENT or DELIVERED to READ
+            sender: { $ne: userId },
+            "readBy.userId": { $ne: userId },
         },
         {
-            $set: {
-                status: MessageStatus.READ,
-                readAt: new Date()
-            }
+            $set: { status: MessageStatus.READ, readAt: now },
+            $push: { readBy: { userId: new Types.ObjectId(userId), readAt: now } },
         }
-    )
+    );
 
-    console.log(`✅ Marked ${result.modifiedCount} messages as READ for user ${userId} in conversation ${conversationId}`);
-
-    // Reset unread count for this user in the conversation
     await Conversation.findByIdAndUpdate(conversationId, {
-        [`unreadCount.${userId}`]: 0
-    })
+        $set: { [`unreadCount.${userId}`]: 0 },
+    });
 
-    return { message: "Messages marked as read", updatedCount: result.modifiedCount }
-}
+    return { message: "Messages marked as read" };
+};
 
-// Delete message for user
-const deleteMessage = async (userId: string, messageId: string) => {
-    const message = await Message.findById(messageId)
-
+// Edit message (sender only)
+const editMessage = async (
+    userId: string,
+    messageId: string,
+    payload: { content: string; isEncrypted?: boolean; encryption?: IMessageEncryption }
+) => {
+    const message = await Message.findById(messageId);
     if (!message) {
-        throw new AppError(httpStatus.NOT_FOUND, "Message not found")
+        throw new AppError(httpStatus.NOT_FOUND, "Message not found");
+    }
+    if (message.sender.toString() !== userId) {
+        throw new AppError(httpStatus.FORBIDDEN, "You can only edit your own messages");
+    }
+    if (message.isDeletedForEveryone) {
+        throw new AppError(httpStatus.BAD_REQUEST, "Cannot edit a deleted message");
     }
 
-    // Check if user is part of the conversation
-    if (message.sender.toString() !== userId && message.receiver.toString() !== userId) {
-        throw new AppError(httpStatus.FORBIDDEN, "Unauthorized")
+    message.content = payload.content;
+    if (payload.isEncrypted !== undefined) message.isEncrypted = payload.isEncrypted;
+    if (payload.encryption) message.encryption = payload.encryption;
+    message.isEdited = true;
+    message.editedAt = new Date();
+    await message.save();
+
+    await message.populate("sender", "name username picture");
+    return message;
+};
+
+// Toggle emoji reaction
+const toggleReaction = async (userId: string, messageId: string, emoji: string) => {
+    const message = await Message.findById(messageId);
+    if (!message) {
+        throw new AppError(httpStatus.NOT_FOUND, "Message not found");
     }
 
-    // Add user to deletedBy array
-    await Message.findByIdAndUpdate(messageId, {
-        $addToSet: { deletedBy: userId }
-    })
+    const reactions = message.reactions || [];
+    const existingIndex = reactions.findIndex(
+        (r) => r.userId.toString() === userId && r.emoji === emoji
+    );
 
-    return { message: "Message deleted" }
-}
+    if (existingIndex >= 0) {
+        reactions.splice(existingIndex, 1);
+    } else {
+        reactions.push({ emoji, userId: new Types.ObjectId(userId) });
+    }
+
+    message.reactions = reactions;
+    await message.save();
+    return message;
+};
+
+// Delete message for self
+const deleteMessage = async (userId: string, messageId: string) => {
+    const message = await Message.findById(messageId);
+    if (!message) {
+        throw new AppError(httpStatus.NOT_FOUND, "Message not found");
+    }
+
+    if (!message.deletedBy?.some((id) => id.toString() === userId)) {
+        message.deletedBy = [...(message.deletedBy || []), new Types.ObjectId(userId)];
+        await message.save();
+    }
+
+    return { message: "Message deleted successfully" };
+};
+
+// Delete message for everyone (sender only)
+const deleteMessageForEveryone = async (userId: string, messageId: string) => {
+    const message = await Message.findById(messageId);
+    if (!message) {
+        throw new AppError(httpStatus.NOT_FOUND, "Message not found");
+    }
+    if (message.sender.toString() !== userId) {
+        throw new AppError(httpStatus.FORBIDDEN, "You can only unsend your own messages");
+    }
+
+    message.isDeleted = true;
+    message.isDeletedForEveryone = true;
+    message.content = "";
+    message.fileUrl = undefined;
+    await message.save();
+
+    return message;
+};
 
 export const MessageService = {
+    getOrCreateConversation,
     sendMessage,
     sendFileMessage,
     getMessages,
+    getMessagesByConversationId,
     getConversations,
     markAsRead,
+    editMessage,
+    toggleReaction,
     deleteMessage,
-    getOrCreateConversation
-}
+    deleteMessageForEveryone,
+};

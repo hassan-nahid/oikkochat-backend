@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import { sendResponse } from "../../utils/sendResponse";
 import { OTPService } from "./otp.service";
-import { catchAsync } from "../../utils/CatchAsync";
+import { catchAsync } from "../../utils/catchAsync";
 
 
 const sendOTP = catchAsync(async (req: Request, res: Response) => {

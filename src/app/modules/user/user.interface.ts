@@ -72,6 +72,15 @@ export interface IUser {
     // Privacy Settings
     allowFriendRequests?: boolean;             // if false, no one can send friend request
 
+    // End-to-End Encryption (E2EE)
+    e2eePublicKey?: string;
+    encryptedKeyBackup?: {
+        ciphertext: string;
+        iv: string;
+        salt: string;
+        updatedAt?: Date;
+    };
+
     // Profile flags
     createdAt?: Date;
     updatedAt?: Date;

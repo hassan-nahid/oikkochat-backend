@@ -1,175 +1,289 @@
 import { Server as SocketIOServer, Socket } from "socket.io";
 import { Server as HTTPServer } from "http";
+import jwt from "jsonwebtoken";
 import { MessageService } from "../modules/message/message.service";
 import { User } from "../modules/user/user.model";
-import { MessageType, MessageStatus } from "../modules/message/message.interface";
-import jwt from "jsonwebtoken";
+import { Conversation } from "../modules/conversation/conversation.model";
+import { Message } from "../modules/message/message.model";
+import { MessageStatus, MessageType, IMessageEncryption } from "../modules/message/message.interface";
 import { envVars } from "../config/env";
+import { logger } from "../utils/logger";
 
-// Store online users
-const onlineUsers = new Map<string, string>(); // userId -> socketId
+// Multi-device online presence: userId -> Set<socketId>
+const onlineUsers = new Map<string, Set<string>>();
 
-// Store typing status with timeout
-const typingTimeouts = new Map<string, NodeJS.Timeout>(); // userId-receiverId -> timeout
+// Typing timeouts: `${userId}-${targetId}` -> timeout
+const typingTimeouts = new Map<string, NodeJS.Timeout>();
+
+// Active 1-on-1 calls for automatic call logging
+const activeDirectCalls = new Map<
+    string,
+    {
+        callerId: string;
+        calleeId: string;
+        callType: "video" | "audio";
+        startedAt: number;
+        answeredAt?: number;
+    }
+>();
+
+const getCallKey = (a: string, b: string) => [a, b].sort().join(":");
+
+const persistCallLog = async (params: {
+    callerId: string;
+    calleeId: string;
+    callType: "video" | "audio";
+    outcome: "completed" | "missed" | "declined";
+    durationSec?: number;
+}) => {
+    try {
+        const message = await MessageService.sendMessage(params.callerId, {
+            receiverId: params.calleeId,
+            messageType: MessageType.CALL,
+            content: JSON.stringify({
+                callType: params.callType,
+                outcome: params.outcome,
+                duration: params.durationSec || 0,
+            }),
+        });
+
+        const convId = message.conversationId.toString();
+        joinUsersToConversationRoom(convId, [params.callerId, params.calleeId]);
+        emitToUser(params.callerId, "new-message", message);
+        emitToUser(params.calleeId, "new-message", message);
+    } catch {
+        // Non-blocking call log
+    }
+};
+
+// Active group call rooms: conversationId -> Map<userId, { name: string; picture?: string; socketId: string }>
+const groupCallRooms = new Map<
+    string,
+    Map<string, { userId: string; name: string; picture?: string; socketId: string }>
+>();
 
 let io: SocketIOServer;
+
+export const emitToUser = (userId: string, event: string, payload: unknown) => {
+    if (!io) return;
+    io.to(`user:${userId}`).emit(event, payload);
+};
+
+export const emitToConversation = (
+    conversationId: string,
+    event: string,
+    payload: unknown,
+    excludeUserId?: string
+) => {
+    if (!io) return;
+    const room = `conversation:${conversationId}`;
+    if (excludeUserId) {
+        io.to(room).except(`user:${excludeUserId}`).emit(event, payload);
+    } else {
+        io.to(room).emit(event, payload);
+    }
+};
+
+export const joinUsersToConversationRoom = (conversationId: string, userIds: string[]) => {
+    if (!io) return;
+    const room = `conversation:${conversationId}`;
+    userIds.forEach((uid) => {
+        const sockets = onlineUsers.get(uid);
+        if (sockets) {
+            sockets.forEach((sid) => {
+                const s = io.sockets.sockets.get(sid);
+                if (s) s.join(room);
+            });
+        }
+    });
+};
 
 export const initializeSocket = (httpServer: HTTPServer) => {
     io = new SocketIOServer(httpServer, {
         cors: {
-            origin: envVars.FRONTEND_URL,
+            origin: envVars.NODE_ENV === "development" ? true : envVars.FRONTEND_URL,
             credentials: true,
         },
     });
 
-    // Socket authentication middleware
-    io.use(async (socket: any, next: any) => {
+    // Socket JWT authentication middleware
+    io.use(async (socket: Socket, next) => {
         try {
-            const token = socket.handshake.auth.token;
-
+            const token = socket.handshake.auth?.token;
             if (!token) {
                 return next(new Error("Authentication error"));
             }
 
             const decoded = jwt.verify(token, envVars.JWT_ACCESS_SECRET) as jwt.JwtPayload;
-
             if (!decoded || !decoded.userId) {
                 return next(new Error("Authentication error"));
             }
 
-            // Attach user info to socket
             socket.data.userId = decoded.userId;
             next();
-        } catch (error) {
+        } catch {
             next(new Error("Authentication error"));
         }
     });
 
     io.on("connection", async (socket: Socket) => {
-        const userId = socket.data.userId;
+        const userId: string = socket.data.userId;
 
-        // eslint-disable-next-line no-console
+        // Track multi-device sockets
+        const existingSockets = onlineUsers.get(userId) || new Set<string>();
+        const wasOffline = existingSockets.size === 0;
+        existingSockets.add(socket.id);
+        onlineUsers.set(userId, existingSockets);
 
-        // Add user to online users
-        onlineUsers.set(userId, socket.id);
-        console.log(`✅ User ${userId} connected with socket ${socket.id}`);
-        console.log(`📊 Total online users: ${onlineUsers.size}`);
-
-        // Update user online status in database
-        await User.findByIdAndUpdate(userId, {
-            isOnline: true,
-            lastSeen: new Date(),
-        });
-
-        // Notify all friends that user is online
-        const user = await User.findById(userId).select("friends");
-        if (user?.friends) {
-            user.friends.forEach((friendId) => {
-                const friendSocketId = onlineUsers.get(friendId.toString());
-                if (friendSocketId) {
-                    io.to(friendSocketId).emit("user-online", {
-                        userId,
-                        timestamp: new Date()
-                    });
-                }
-            });
-        }
-
-        // Join user to their own room
+        // Join personal rooms (both `user:<id>` and raw `<id>` for backward compatibility)
+        socket.join(`user:${userId}`);
         socket.join(userId);
 
-        // Send current online friends list to the connected user
-        if (user?.friends) {
-            const onlineFriendsList = user.friends
-                .map(f => f.toString())
-                .filter(fId => onlineUsers.has(fId));
+        // Join all conversation rooms this user belongs to
+        const userConversations = await Conversation.find({ participants: userId }).select("_id").lean();
+        userConversations.forEach((conv) => {
+            socket.join(`conversation:${conv._id.toString()}`);
+        });
 
-            socket.emit("online-friends-list", {
-                onlineFriends: onlineFriendsList
+        logger.debug("Socket connected", { userId, socketId: socket.id, devices: existingSockets.size });
+
+        if (wasOffline) {
+            await User.findByIdAndUpdate(userId, {
+                isOnline: true,
+                lastSeen: new Date(),
             });
         }
 
-        // Handle send message event
-        socket.on("send-message", async (data: {
-            receiverId: string;
-            content: string;
-        }) => {
-            try {
-                const message = await MessageService.sendMessage(
-                    userId,
-                    data.receiverId,
-                    data.content
-                );
+        const user = await User.findById(userId).select("friends name picture").lean();
+        if (user?.friends) {
+            if (wasOffline) {
+                user.friends.forEach((friendId) => {
+                    emitToUser(friendId.toString(), "user-online", {
+                        userId,
+                        timestamp: new Date(),
+                    });
+                });
+            }
 
-                // Send to sender (confirmation)
-                socket.emit("message-sent", message);
+            const onlineFriendsList = user.friends
+                .map((f) => f.toString())
+                .filter((fId) => onlineUsers.has(fId));
 
-                // Send to receiver if online
-                const receiverSocketId = onlineUsers.get(data.receiverId);
-                if (receiverSocketId) {
-                    io.to(receiverSocketId).emit("new-message", message);
+            socket.emit("online-friends-list", {
+                onlineFriends: onlineFriendsList,
+            });
+        }
 
-                    // Auto-mark as delivered if receiver is online
-                    setTimeout(async () => {
-                        const { Message } = await import("../modules/message/message.model");
-                        await Message.findByIdAndUpdate(message._id, {
-                            status: MessageStatus.DELIVERED
-                        });
-
-                        socket.emit("message-status-update", {
-                            messageId: message._id,
-                            status: MessageStatus.DELIVERED
-                        });
-                    }, 100);
-                }
-            } catch (error: any) {
-                socket.emit("error", { message: error.message });
+        // Allow client to join a newly created conversation room
+        socket.on("join-conversation", (data: { conversationId: string }) => {
+            if (data?.conversationId) {
+                socket.join(`conversation:${data.conversationId}`);
             }
         });
 
-        // Handle typing event with auto-stop after 3 seconds
-        socket.on("typing", (data: { receiverId: string }) => {
-            const receiverSocketId = onlineUsers.get(data.receiverId);
-            if (receiverSocketId) {
-                io.to(receiverSocketId).emit("user-typing", {
-                    userId,
-                    timestamp: new Date()
-                });
+        // Unified send-message (supports both direct & group + E2EE + replyTo)
+        socket.on(
+            "send-message",
+            async (data: {
+                receiverId?: string;
+                conversationId?: string;
+                content: string;
+                replyTo?: string;
+                isEncrypted?: boolean;
+                encryption?: IMessageEncryption;
+                tempId?: string;
+            }) => {
+                try {
+                    const message = await MessageService.sendMessage(userId, {
+                        receiverId: data.receiverId,
+                        conversationId: data.conversationId,
+                        content: data.content,
+                        replyTo: data.replyTo,
+                        isEncrypted: data.isEncrypted,
+                        encryption: data.encryption,
+                    });
 
-                // Clear existing timeout
-                const timeoutKey = `${userId}-${data.receiverId}`;
-                const existingTimeout = typingTimeouts.get(timeoutKey);
-                if (existingTimeout) {
-                    clearTimeout(existingTimeout);
-                }
+                    const convId = message.conversationId.toString();
+                    socket.join(`conversation:${convId}`);
 
-                // Auto-stop typing after 3 seconds of inactivity
-                const timeout = setTimeout(() => {
-                    if (receiverSocketId) {
-                        io.to(receiverSocketId).emit("user-stop-typing", {
-                            userId,
-                            timestamp: new Date()
-                        });
+                    // Confirm to sender (and sync sender's other devices)
+                    socket.emit("message-sent", { ...message.toObject(), tempId: data.tempId });
+                    emitToConversation(convId, "new-message", message, userId);
+
+                    if (data.receiverId) {
+                        // Ensure direct receiver gets it even if they haven't joined the room yet
+                        joinUsersToConversationRoom(convId, [data.receiverId]);
+                        if (onlineUsers.has(data.receiverId)) {
+                            await Message.findByIdAndUpdate(message._id, {
+                                status: MessageStatus.DELIVERED,
+                            });
+                            emitToUser(userId, "message-status-update", {
+                                messageId: message._id,
+                                conversationId: convId,
+                                status: MessageStatus.DELIVERED,
+                            });
+                        }
                     }
-                    typingTimeouts.delete(timeoutKey);
-                }, 3000);
-
-                typingTimeouts.set(timeoutKey, timeout);
+                } catch (error: any) {
+                    socket.emit("error", { message: error.message });
+                }
             }
+        );
+
+        // Typing indicator (emits to both conversation room and direct receiver so it never misses)
+        socket.on("typing", (data: { receiverId?: string; conversationId?: string }) => {
+            const targetKey = data.conversationId || data.receiverId;
+            if (!targetKey) return;
+
+            const payload = {
+                userId,
+                userName: user?.name,
+                conversationId: data.conversationId,
+                timestamp: new Date(),
+            };
+
+            if (data.conversationId) {
+                emitToConversation(data.conversationId, "user-typing", payload, userId);
+            }
+            if (data.receiverId) {
+                emitToUser(data.receiverId, "user-typing", payload);
+            }
+
+            const timeoutKey = `${userId}-${targetKey}`;
+            const existingTimeout = typingTimeouts.get(timeoutKey);
+            if (existingTimeout) clearTimeout(existingTimeout);
+
+            const timeout = setTimeout(() => {
+                if (data.conversationId) {
+                    emitToConversation(data.conversationId, "user-stop-typing", payload, userId);
+                }
+                if (data.receiverId) {
+                    emitToUser(data.receiverId, "user-stop-typing", payload);
+                }
+                typingTimeouts.delete(timeoutKey);
+            }, 3000);
+
+            typingTimeouts.set(timeoutKey, timeout);
         });
 
-        // Handle stop typing event
-        socket.on("stop-typing", (data: { receiverId: string }) => {
-            const receiverSocketId = onlineUsers.get(data.receiverId);
-            if (receiverSocketId) {
-                io.to(receiverSocketId).emit("user-stop-typing", {
-                    userId,
-                    timestamp: new Date()
-                });
+        socket.on("stop-typing", (data: { receiverId?: string; conversationId?: string }) => {
+            const targetKey = data.conversationId || data.receiverId;
+            if (!targetKey) return;
+
+            const payload = {
+                userId,
+                conversationId: data.conversationId,
+                timestamp: new Date(),
+            };
+
+            if (data.conversationId) {
+                emitToConversation(data.conversationId, "user-stop-typing", payload, userId);
+            }
+            if (data.receiverId) {
+                emitToUser(data.receiverId, "user-stop-typing", payload);
             }
 
-            // Clear timeout
-            const timeoutKey = `${userId}-${data.receiverId}`;
+            const timeoutKey = `${userId}-${targetKey}`;
             const existingTimeout = typingTimeouts.get(timeoutKey);
             if (existingTimeout) {
                 clearTimeout(existingTimeout);
@@ -177,10 +291,9 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             }
         });
 
-        // Handle message delivered event
+        // Message delivered
         socket.on("message-delivered", async (data: { messageId: string }) => {
             try {
-                const { Message } = await import("../modules/message/message.model");
                 const message = await Message.findByIdAndUpdate(
                     data.messageId,
                     { status: MessageStatus.DELIVERED },
@@ -188,139 +301,292 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 );
 
                 if (message) {
-                    const senderSocketId = onlineUsers.get(message.sender.toString());
-                    if (senderSocketId) {
-                        io.to(senderSocketId).emit("message-status-update", {
-                            messageId: data.messageId,
-                            status: MessageStatus.DELIVERED,
-                        });
-                    }
+                    emitToUser(message.sender.toString(), "message-status-update", {
+                        messageId: data.messageId,
+                        conversationId: message.conversationId.toString(),
+                        status: MessageStatus.DELIVERED,
+                    });
                 }
             } catch (error: any) {
                 socket.emit("error", { message: error.message });
             }
         });
 
-        // Handle message read event
+        // Message read (works for both direct & group)
         socket.on("message-read", async (data: { conversationId: string }) => {
             try {
                 await MessageService.markAsRead(userId, data.conversationId);
-
-                // Notify sender
-                const { Message } = await import("../modules/message/message.model");
-                const messages = await Message.find({
-                    conversationId: data.conversationId,
-                    receiver: userId,
-                }).select("sender");
-
-                if (messages.length > 0) {
-                    const senderId = messages[0].sender.toString();
-                    const senderSocketId = onlineUsers.get(senderId);
-                    if (senderSocketId) {
-                        io.to(senderSocketId).emit("messages-read", {
-                            conversationId: data.conversationId,
-                            readBy: userId,
-                            timestamp: new Date()
-                        });
-                    }
-                }
+                emitToConversation(
+                    data.conversationId,
+                    "messages-read",
+                    {
+                        conversationId: data.conversationId,
+                        readBy: userId,
+                        timestamp: new Date(),
+                    },
+                    userId
+                );
             } catch (error: any) {
                 socket.emit("error", { message: error.message });
             }
         });
 
-        // Handle get online status of specific user
         socket.on("check-user-online", (data: { userId: string }) => {
-            const isOnline = onlineUsers.has(data.userId);
             socket.emit("user-online-status", {
                 userId: data.userId,
-                isOnline,
+                isOnline: onlineUsers.has(data.userId),
             });
         });
 
-        // WebRTC Signaling Events
-        socket.on("call-user", (data: { userToCall: string; signalData: any; from: string; name: string; callType: 'video' | 'audio' }) => {
-            console.log(`📞 Call initiated from ${data.from} to ${data.userToCall}`);
-            const receiverSocketId = onlineUsers.get(data.userToCall);
-            if (receiverSocketId) {
-                io.to(receiverSocketId).emit("call-user", {
+        // ==========================================
+        // 1-on-1 WebRTC Call Signaling + Call Logging
+        // ==========================================
+        socket.on(
+            "call-user",
+            async (data: {
+                userToCall: string;
+                signalData: unknown;
+                from: string;
+                name: string;
+                picture?: string;
+                callType: "video" | "audio";
+            }) => {
+                const cType = data.callType || "video";
+                if (!onlineUsers.has(data.userToCall)) {
+                    socket.emit("call-unavailable", {
+                        userToCall: data.userToCall,
+                        reason: "User is offline",
+                    });
+                    await persistCallLog({
+                        callerId: userId,
+                        calleeId: data.userToCall,
+                        callType: cType,
+                        outcome: "missed",
+                    });
+                    return;
+                }
+
+                const callKey = getCallKey(userId, data.userToCall);
+                activeDirectCalls.set(callKey, {
+                    callerId: userId,
+                    calleeId: data.userToCall,
+                    callType: cType,
+                    startedAt: Date.now(),
+                });
+
+                emitToUser(data.userToCall, "call-user", {
                     signal: data.signalData,
                     from: data.from,
                     name: data.name,
-                    callType: data.callType
+                    picture: data.picture,
+                    callType: cType,
                 });
-                console.log(`✅ Call signal sent to ${receiverSocketId}`);
-            } else {
-                console.log(`❌ User ${data.userToCall} not found in online users`);
+            }
+        );
+
+        socket.on("answer-call", (data: { to: string; signal: unknown }) => {
+            const callKey = getCallKey(userId, data.to);
+            const existing = activeDirectCalls.get(callKey);
+            if (existing) {
+                existing.answeredAt = Date.now();
+            }
+            emitToUser(data.to, "call-accepted", data.signal);
+        });
+
+        socket.on("reject-call", async (data: { to: string; reason?: string }) => {
+            const callKey = getCallKey(userId, data.to);
+            const existing = activeDirectCalls.get(callKey);
+            activeDirectCalls.delete(callKey);
+
+            emitToUser(data.to, "call-rejected", {
+                from: userId,
+                reason: data.reason || "Call declined",
+            });
+
+            if (existing) {
+                await persistCallLog({
+                    callerId: existing.callerId,
+                    calleeId: existing.calleeId,
+                    callType: existing.callType,
+                    outcome: "declined",
+                });
             }
         });
 
-        socket.on("answer-call", (data: { to: string; signal: any }) => {
-            console.log(`📞 Call answered by ${userId} to ${data.to}`);
-            console.log(`📊 Current onlineUsers:`, Array.from(onlineUsers.entries()));
-            console.log(`🔍 Looking for caller ${data.to} in onlineUsers`);
+        socket.on("ice-candidate", (data: { to: string; candidate: unknown }) => {
+            emitToUser(data.to, "ice-candidate", {
+                from: userId,
+                candidate: data.candidate,
+            });
+        });
 
-            const callerSocketId = onlineUsers.get(data.to);
-            if (callerSocketId) {
-                io.to(callerSocketId).emit("call-accepted", data.signal);
-                console.log(`✅ Answer signal sent to ${callerSocketId}`);
-            } else {
-                console.log(`❌ Caller ${data.to} not found in online users`);
-                console.log(`❌ Available user IDs:`, Array.from(onlineUsers.keys()));
+        socket.on("end-call", async (data: { to: string }) => {
+            const callKey = getCallKey(userId, data.to);
+            const existing = activeDirectCalls.get(callKey);
+            activeDirectCalls.delete(callKey);
+
+            emitToUser(data.to, "end-call", { from: userId });
+
+            if (existing) {
+                if (existing.answeredAt) {
+                    const durationSec = Math.max(
+                        1,
+                        Math.round((Date.now() - existing.answeredAt) / 1000)
+                    );
+                    await persistCallLog({
+                        callerId: existing.callerId,
+                        calleeId: existing.calleeId,
+                        callType: existing.callType,
+                        outcome: "completed",
+                        durationSec,
+                    });
+                } else {
+                    await persistCallLog({
+                        callerId: existing.callerId,
+                        calleeId: existing.calleeId,
+                        callType: existing.callType,
+                        outcome: "missed",
+                    });
+                }
             }
         });
 
-        socket.on("ice-candidate", (data: { to: string; candidate: any }) => {
-            const targetSocketId = onlineUsers.get(data.to);
-            if (targetSocketId) {
-                io.to(targetSocketId).emit("ice-candidate", { candidate: data.candidate });
-            }
-        });
+        // ==========================================
+        // Group Video/Audio Call Mesh Signaling
+        // ==========================================
+        socket.on(
+            "group-call:join",
+            (data: { conversationId: string; callType: "video" | "audio" }) => {
+                const { conversationId, callType } = data;
+                if (!conversationId) return;
 
-        socket.on("end-call", (data: { to: string }) => {
-            console.log(`📞 Call ended by ${userId} for ${data.to}`);
-            const targetSocketId = onlineUsers.get(data.to);
-            if (targetSocketId) {
-                io.to(targetSocketId).emit("end-call");
+                const callRoom = `call:${conversationId}`;
+                socket.join(callRoom);
+
+                const roomMap = groupCallRooms.get(conversationId) || new Map();
+                const existingParticipants = Array.from(roomMap.values());
+
+                roomMap.set(userId, {
+                    userId,
+                    name: user?.name || "User",
+                    picture: user?.picture,
+                    socketId: socket.id,
+                });
+                groupCallRooms.set(conversationId, roomMap);
+
+                // Tell joining user who is already in the call
+                socket.emit("group-call:participants", {
+                    conversationId,
+                    participants: existingParticipants,
+                });
+
+                // Notify existing call members
+                socket.to(callRoom).emit("group-call:user-joined", {
+                    conversationId,
+                    user: {
+                        userId,
+                        name: user?.name || "User",
+                        picture: user?.picture,
+                    },
+                });
+
+                // Notify conversation members that a group call is active
+                emitToConversation(
+                    conversationId,
+                    "group-call:active",
+                    {
+                        conversationId,
+                        callType,
+                        startedBy: { userId, name: user?.name },
+                        participantCount: roomMap.size,
+                    },
+                    userId
+                );
             }
+        );
+
+        socket.on(
+            "group-call:signal",
+            (data: { conversationId: string; targetUserId: string; signal: unknown }) => {
+                emitToUser(data.targetUserId, "group-call:signal", {
+                    conversationId: data.conversationId,
+                    fromUserId: userId,
+                    fromName: user?.name || "User",
+                    signal: data.signal,
+                });
+            }
+        );
+
+        socket.on("group-call:leave", (data: { conversationId: string }) => {
+            const { conversationId } = data;
+            if (!conversationId) return;
+
+            const callRoom = `call:${conversationId}`;
+            socket.leave(callRoom);
+
+            const roomMap = groupCallRooms.get(conversationId);
+            if (roomMap) {
+                roomMap.delete(userId);
+                if (roomMap.size === 0) {
+                    groupCallRooms.delete(conversationId);
+                }
+            }
+
+            socket.to(callRoom).emit("group-call:user-left", {
+                conversationId,
+                userId,
+            });
         });
 
         // Handle disconnect
         socket.on("disconnect", async () => {
-            console.log(`👋 User ${userId} disconnecting from socket ${socket.id}`);
+            const userSockets = onlineUsers.get(userId);
+            if (userSockets) {
+                userSockets.delete(socket.id);
+                if (userSockets.size === 0) {
+                    onlineUsers.delete(userId);
+                }
+            }
 
-            // Remove user from online users
-            onlineUsers.delete(userId);
-            console.log(`✅ User ${userId} removed from onlineUsers`);
-            console.log(`📊 Total online users: ${onlineUsers.size}`);
-
-            // Clear any typing timeouts for this user
-            typingTimeouts.forEach((timeout, key) => {
-                if (key.startsWith(`${userId}-`)) {
-                    clearTimeout(timeout);
-                    typingTimeouts.delete(key);
+            // Leave any active group calls on this socket
+            groupCallRooms.forEach((roomMap, conversationId) => {
+                const entry = roomMap.get(userId);
+                if (entry && entry.socketId === socket.id) {
+                    roomMap.delete(userId);
+                    io.to(`call:${conversationId}`).emit("group-call:user-left", {
+                        conversationId,
+                        userId,
+                    });
+                    if (roomMap.size === 0) {
+                        groupCallRooms.delete(conversationId);
+                    }
                 }
             });
 
-            // Update user offline status in database
-            const lastSeen = new Date();
-            await User.findByIdAndUpdate(userId, {
-                isOnline: false,
-                lastSeen,
-            });
+            // Only mark offline if ALL devices for this user disconnected
+            if (!onlineUsers.has(userId)) {
+                typingTimeouts.forEach((timeout, key) => {
+                    if (key.startsWith(`${userId}-`)) {
+                        clearTimeout(timeout);
+                        typingTimeouts.delete(key);
+                    }
+                });
 
-            // Notify all friends that user is offline
-            const user = await User.findById(userId).select("friends");
-            if (user?.friends) {
-                user.friends.forEach((friendId) => {
-                    const friendSocketId = onlineUsers.get(friendId.toString());
-                    if (friendSocketId) {
-                        io.to(friendSocketId).emit("user-offline", {
+                const lastSeen = new Date();
+                await User.findByIdAndUpdate(userId, {
+                    isOnline: false,
+                    lastSeen,
+                });
+
+                const currentUser = await User.findById(userId).select("friends").lean();
+                if (currentUser?.friends) {
+                    currentUser.friends.forEach((friendId) => {
+                        emitToUser(friendId.toString(), "user-offline", {
                             userId,
                             lastSeen,
                         });
-                    }
-                });
+                    });
+                }
             }
         });
     });
@@ -328,12 +594,12 @@ export const initializeSocket = (httpServer: HTTPServer) => {
     return io;
 };
 
-export const getOnlineUsers = () => {
-    return Array.from(onlineUsers.keys());
-};
+export const getOnlineUsers = () => Array.from(onlineUsers.keys());
 
 export const getIO = () => io;
 
 export const getOnlineUserSocketId = (userId: string) => {
-    return onlineUsers.get(userId);
+    const sockets = onlineUsers.get(userId);
+    if (!sockets || sockets.size === 0) return undefined;
+    return Array.from(sockets)[0];
 };

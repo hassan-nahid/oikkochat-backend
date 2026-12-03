@@ -135,6 +135,17 @@ const UserSchema = new Schema<IUser>(
             default: true,
         },
 
+        // End-to-End Encryption (E2EE)
+        e2eePublicKey: {
+            type: String,
+        },
+        encryptedKeyBackup: {
+            ciphertext: { type: String },
+            iv: { type: String },
+            salt: { type: String },
+            updatedAt: { type: Date },
+        },
+
     },
     {
         timestamps: true, // automatically add createdAt + updatedAt

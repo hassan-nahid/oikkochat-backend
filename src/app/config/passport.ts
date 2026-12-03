@@ -73,10 +73,24 @@ passport.use(
                     return done(null, false, {message: "User is deleted"})
                 }
                 if (!isUserExist) {
+                    // Generate a unique, valid username from email or displayName
+                    const baseRaw = (email.split("@")[0] || profile.displayName || "user")
+                        .toLowerCase()
+                        .replace(/[^a-z0-9_.-]/g, "")
+                        .slice(0, 20);
+                    const baseUsername = baseRaw.length >= 3 ? baseRaw : `user${baseRaw}`;
+                    let username = baseUsername;
+
+                    while (await User.exists({ username })) {
+                        const suffix = Math.floor(1000 + Math.random() * 9000);
+                        username = `${baseUsername}${suffix}`;
+                    }
+
                     isUserExist = await User.create({
                         email,
-                        name: profile.displayName,
-                        picture: profile.photos?.[0].value,
+                        username,
+                        name: profile.displayName || username,
+                        picture: profile.photos?.[0]?.value,
                         role: Role.USER,
                         isVerified: true,
                         auths: [
@@ -86,6 +100,30 @@ passport.use(
                             }
                         ]
                     })
+                } else {
+                    // Link Google provider if user previously registered via credentials
+                    const hasGoogleProvider = isUserExist.auths?.some(
+                        (providerObj) => providerObj.provider === "google"
+                    );
+                    let modified = false;
+                    if (!hasGoogleProvider) {
+                        isUserExist.auths.push({
+                            provider: "google",
+                            providerId: profile.id,
+                        });
+                        modified = true;
+                    }
+                    if (!isUserExist.isVerified) {
+                        isUserExist.isVerified = true;
+                        modified = true;
+                    }
+                    if (!isUserExist.picture && profile.photos?.[0]?.value) {
+                        isUserExist.picture = profile.photos[0].value;
+                        modified = true;
+                    }
+                    if (modified) {
+                        await isUserExist.save();
+                    }
                 }
                 return done(null, isUserExist)
             } catch (error) {

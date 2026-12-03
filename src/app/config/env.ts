@@ -32,6 +32,8 @@ interface EnvConfig {
     REDIS_PORT: string;
     REDIS_USERNAME: string;
     REDIS_PASSWORD: string;
+    CLOUDFLARE_TURN_KEY_ID?: string;
+    CLOUDFLARE_TURN_API_TOKEN?: string;
 }
 
 const loadEnvVaribales = (): EnvConfig => {
@@ -88,6 +90,8 @@ const loadEnvVaribales = (): EnvConfig => {
         REDIS_PORT: process.env.REDIS_PORT as string,
         REDIS_USERNAME: process.env.REDIS_USERNAME as string,
         REDIS_PASSWORD: process.env.REDIS_PASSWORD as string,
+        CLOUDFLARE_TURN_KEY_ID: process.env.CLOUDFLARE_TURN_KEY_ID,
+        CLOUDFLARE_TURN_API_TOKEN: process.env.CLOUDFLARE_TURN_API_TOKEN,
     }
 }
 

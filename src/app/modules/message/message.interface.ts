@@ -5,27 +5,61 @@ export enum MessageType {
     IMAGE = "IMAGE",
     VIDEO = "VIDEO",
     FILE = "FILE",
-    AUDIO = "AUDIO"
+    AUDIO = "AUDIO",
+    SYSTEM = "SYSTEM",
+    CALL = "CALL",
 }
 
 export enum MessageStatus {
     SENT = "SENT",
     DELIVERED = "DELIVERED",
-    READ = "READ"
+    READ = "READ",
+}
+
+export interface IMessageReaction {
+    emoji: string;
+    userId: Types.ObjectId;
+}
+
+export interface IMessageReadReceipt {
+    userId: Types.ObjectId;
+    readAt: Date;
+}
+
+export interface IMessageEncryption {
+    iv: string;
+    keyVersion?: number;
+    algorithm?: string;
+}
+
+export interface IMessageFileMetadata {
+    iv?: string;
+    mimeType?: string;
+    duration?: number;
 }
 
 export interface IMessage {
     _id?: Types.ObjectId;
     conversationId: Types.ObjectId;
     sender: Types.ObjectId;
-    receiver: Types.ObjectId;
+    receiver?: Types.ObjectId;
     messageType: MessageType;
-    content?: string; // text message content
-    fileUrl?: string; // cloudinary URL for files
-    fileName?: string; // original file name
-    fileSize?: number; // file size in bytes
+    content?: string;
+    fileUrl?: string;
+    fileName?: string;
+    fileSize?: number;
+    fileMetadata?: IMessageFileMetadata;
+    isEncrypted?: boolean;
+    encryption?: IMessageEncryption;
+    replyTo?: Types.ObjectId;
+    reactions?: IMessageReaction[];
+    readBy?: IMessageReadReceipt[];
     status: MessageStatus;
+    isEdited?: boolean;
+    editedAt?: Date;
+    isPinned?: boolean;
     isDeleted?: boolean;
+    isDeletedForEveryone?: boolean;
     deletedBy?: Types.ObjectId[];
     readAt?: Date;
     createdAt?: Date;

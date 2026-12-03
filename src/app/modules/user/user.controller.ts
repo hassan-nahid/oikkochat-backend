@@ -1,10 +1,10 @@
 import { NextFunction, Request, Response } from "express"
-import { catchAsync } from "../../utils/CatchAsync"
+import { catchAsync } from "../../utils/catchAsync"
 import { sendResponse } from "../../utils/sendResponse"
 import httpStatus from "http-status-codes"
 import { JwtPayload } from "jsonwebtoken"
-import { UserService } from "./user.services"
-import { getIO, getOnlineUserSocketId } from "../../socket/socket"
+import { UserService } from "./user.service"
+import { emitToUser } from "../../socket/socket"
 import { OTPService } from "../otp/otp.service"
 
 
@@ -42,20 +42,14 @@ const sendFriendRequest = catchAsync(async (req: Request, res: Response, next: N
     const { receiverId } = req.body
     const result = await UserService.sendFriendRequest(decodedToken.userId, receiverId)
 
-    // Emit socket event to receiver
+    // Emit socket event to all devices of receiver
     try {
-        const io = getIO();
-        if (io) {
-            const receiverSocketId = getOnlineUserSocketId(receiverId);
-            if (receiverSocketId) {
-                io.to(receiverSocketId).emit('friend-request-received', {
-                    senderId: decodedToken.userId,
-                    timestamp: new Date()
-                });
-            }
-        }
-    } catch (error) {
-        console.error('Error emitting friend-request-received event:', error);
+        emitToUser(receiverId, "friend-request-received", {
+            senderId: decodedToken.userId,
+            timestamp: new Date(),
+        });
+    } catch {
+        // Non-blocking
     }
 
     sendResponse(res, {
@@ -71,30 +65,18 @@ const acceptFriendRequest = catchAsync(async (req: Request, res: Response, next:
     const { senderId } = req.body
     const result = await UserService.acceptFriendRequest(decodedToken.userId, senderId)
 
-    // Emit socket events to both users
+    // Emit socket events to all devices of both users
     try {
-        const io = getIO();
-        if (io) {
-            // Notify sender that request was accepted
-            const senderSocketId = getOnlineUserSocketId(senderId);
-            if (senderSocketId) {
-                io.to(senderSocketId).emit('friend-request-accepted', {
-                    acceptedBy: decodedToken.userId,
-                    timestamp: new Date()
-                });
-            }
-
-            // Notify accepter (update their UI too)
-            const accepterSocketId = getOnlineUserSocketId(decodedToken.userId);
-            if (accepterSocketId) {
-                io.to(accepterSocketId).emit('friend-added', {
-                    friendId: senderId,
-                    timestamp: new Date()
-                });
-            }
-        }
-    } catch (error) {
-        console.error('Error emitting friend-request-accepted event:', error);
+        emitToUser(senderId, "friend-request-accepted", {
+            acceptedBy: decodedToken.userId,
+            timestamp: new Date(),
+        });
+        emitToUser(decodedToken.userId, "friend-added", {
+            friendId: senderId,
+            timestamp: new Date(),
+        });
+    } catch {
+        // Non-blocking
     }
 
     sendResponse(res, {
@@ -110,6 +92,15 @@ const rejectFriendRequest = catchAsync(async (req: Request, res: Response, next:
     const { senderId } = req.body
     const result = await UserService.rejectFriendRequest(decodedToken.userId, senderId)
 
+    try {
+        emitToUser(senderId, "friend-request-rejected", {
+            rejectedBy: decodedToken.userId,
+            timestamp: new Date(),
+        });
+    } catch {
+        // Non-blocking
+    }
+
     sendResponse(res, {
         success: true,
         statusCode: httpStatus.OK,
@@ -122,6 +113,15 @@ const removeFriend = catchAsync(async (req: Request, res: Response, next: NextFu
     const decodedToken = req.user as JwtPayload
     const { friendId } = req.body
     const result = await UserService.removeFriend(decodedToken.userId, friendId)
+
+    try {
+        emitToUser(friendId, "friend-removed", {
+            removedBy: decodedToken.userId,
+            timestamp: new Date(),
+        });
+    } catch {
+        // Non-blocking
+    }
 
     sendResponse(res, {
         success: true,
@@ -214,6 +214,72 @@ const getOnlineFriends = catchAsync(async (req: Request, res: Response, next: Ne
     })
 })
 
+const updatePublicKey = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const result = await UserService.updatePublicKey(decodedToken.userId, req.body.publicKey)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "E2EE public key updated successfully",
+        data: result
+    })
+})
+
+const getPublicKey = catchAsync(async (req: Request, res: Response) => {
+    const { userId } = req.params
+    const result = await UserService.getPublicKey(userId)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "E2EE public key retrieved successfully",
+        data: result
+    })
+})
+
+const saveKeyBackup = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const result = await UserService.saveKeyBackup(decodedToken.userId, req.body)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "E2EE key backup saved successfully",
+        data: result
+    })
+})
+
+const getKeyBackup = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const result = await UserService.getKeyBackup(decodedToken.userId)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "E2EE key backup retrieved successfully",
+        data: result
+    })
+})
+
+const updateProfile = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const file = req.file as (Express.Multer.File & { url?: string }) | undefined
+    const pictureUrl = file?.path || file?.url
+
+    const result = await UserService.updateProfile(decodedToken.userId, {
+        ...req.body,
+        ...(pictureUrl ? { picture: pictureUrl } : {}),
+    })
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Profile updated successfully",
+        data: result
+    })
+})
+
 export const UserController = {
     createUser,
     getMe,
@@ -226,5 +292,10 @@ export const UserController = {
     reportUser,
     searchUsers,
     getSingleUser,
-    getOnlineFriends
+    getOnlineFriends,
+    updatePublicKey,
+    getPublicKey,
+    saveKeyBackup,
+    getKeyBackup,
+    updateProfile
 }

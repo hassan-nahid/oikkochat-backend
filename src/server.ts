@@ -1,77 +1,77 @@
 /* eslint-disable no-console */
-import { Server } from 'http';
-import mongoose from 'mongoose';
-import app from './app';
-import { envVars } from './app/config/env';
-import { connectRedis } from './app/config/redis.config';
-import { createServer } from 'http';
-import { initializeSocket } from './app/socket/socket';
-
+import { createServer, Server } from "http";
+import mongoose from "mongoose";
+import app from "./app";
+import { envVars } from "./app/config/env";
+import { connectRedis } from "./app/config/redis.config";
+import { initializeSocket } from "./app/socket/socket";
 
 let server: Server;
 
-
 const startServer = async () => {
     try {
+        await mongoose.connect(envVars.DB_URL);
+        console.log("MongoDB connected successfully");
 
-        await mongoose.connect(envVars.DB_URL)
-        console.log("✅ Connected to DB")
+        if (envVars.REDIS_HOST) {
+            try {
+                await connectRedis();
+                console.log("Redis connected successfully");
+            } catch (redisErr) {
+                console.warn("Redis connection skipped (optional in dev):", (redisErr as Error).message);
+            }
+        }
 
-        // Create HTTP server
         const httpServer = createServer(app);
-
-        // Initialize Socket.IO
         initializeSocket(httpServer);
-        console.log("✅ Socket.IO initialized")
+        console.log("Socket.IO initialized");
 
         server = httpServer.listen(envVars.PORT, () => {
-            console.log(`Server is listening to port ${envVars.PORT}`)
-        })
+            console.log(`Server is running on port ${envVars.PORT}`);
+        });
     } catch (error) {
-        console.log(error)
+        console.error("Error starting server:", error);
     }
-}
+};
 
-(async () => {
-    await connectRedis()
+startServer();
 
-    await startServer()
-
-})()
 process.on("SIGTERM", () => {
-    console.log("Sigterm Signal Recived... server shutting down..")
+    console.log("SIGTERM signal received. Server shutting down...");
     if (server) {
         server.close(() => {
-            process.exit(1)
+            process.exit(1);
         });
     }
-    process.exit(1)
-})
+    process.exit(1);
+});
+
 process.on("SIGINT", () => {
-    console.log("Sigint Signal Recived... server shutting down..")
+    console.log("SIGINT signal received. Server shutting down...");
     if (server) {
         server.close(() => {
-            process.exit(1)
+            process.exit(1);
         });
     }
-    process.exit(1)
-})
+    process.exit(1);
+});
+
 process.on("unhandledRejection", (error) => {
-    console.log("Unhandled Rejection Detected... server shutting down..", error)
+    console.log("Unhandled Rejection Detected. Server shutting down...", error);
     if (server) {
         server.close(() => {
-            process.exit(1)
+            process.exit(1);
         });
     }
-    process.exit(1)
-})
+    process.exit(1);
+});
 
 process.on("uncaughtException", (error) => {
-    console.log("Uncaught Exception Detected... server shutting down..", error)
+    console.log("Uncaught Exception Detected. Server shutting down...", error);
     if (server) {
         server.close(() => {
-            process.exit(1)
+            process.exit(1);
         });
     }
-    process.exit(1)
-})
+    process.exit(1);
+});

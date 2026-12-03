@@ -3,7 +3,7 @@ import passport from "passport";
 import { envVars } from "../../config/env";
 import { Role } from "../user/user.interface";
 import { AuthControllers } from "./auth.controller";
-import { checkAuth } from "../../middleware/CheckAuth";
+import { checkAuth } from "../../middlewares/checkAuth";
 
 const router = Router()
 
@@ -14,6 +14,7 @@ router.post("/change-password", checkAuth(...Object.values(Role)), AuthControlle
 router.post("/set-password", checkAuth(...Object.values(Role)), AuthControllers.setPassword)
 router.post("/forgot-password", AuthControllers.forgotPassword)
 router.post("/reset-password", checkAuth(...Object.values(Role)), AuthControllers.resetPassword)
+router.get("/ice-servers", checkAuth(...Object.values(Role)), AuthControllers.getIceServers)
 
 
 router.get("/google", async (req: Request, res: Response, next: NextFunction) => {

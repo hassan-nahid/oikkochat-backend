@@ -10,7 +10,7 @@ import { sendResponse } from "../../utils/sendResponse"
 import { setAuthCookie } from "../../utils/setCookie"
 import { createUserTokens } from "../../utils/userTokens"
 import { AuthServices } from "./auth.service"
-import { catchAsync } from "../../utils/CatchAsync"
+import { catchAsync } from "../../utils/catchAsync"
 
 const credentialsLogin = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
     // const loginInfo = await AuthServices.credentialsLogin(req.body)
@@ -146,7 +146,7 @@ const forgotPassword = catchAsync(async (req: Request, res: Response, next: Next
 })
 const googleCallbackController = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
 
-    let redirectTo = req.query.state ? req.query.state as string : ""
+    let redirectTo = req.query.state ? req.query.state as string : "chat"
 
     if (redirectTo.startsWith("/")) {
         redirectTo = redirectTo.slice(1)
@@ -162,8 +162,91 @@ const googleCallbackController = catchAsync(async (req: Request, res: Response, 
 
     setAuthCookie(res, tokenInfo)
 
-    res.redirect(`${envVars.FRONTEND_URL}/${redirectTo}`)
+    const frontendUrl = envVars.FRONTEND_URL.replace(/\/$/, "");
+    res.redirect(
+        `${frontendUrl}/auth/google/callback#accessToken=${encodeURIComponent(tokenInfo.accessToken)}&redirect=${encodeURIComponent(redirectTo || "chat")}`
+    )
 })
+
+const getIceServers = catchAsync(async (_req: Request, res: Response) => {
+    const defaultStunServers = [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" },
+    ];
+
+    let cloudflareDebug: string | undefined;
+
+    if (envVars.CLOUDFLARE_TURN_KEY_ID && envVars.CLOUDFLARE_TURN_API_TOKEN) {
+        try {
+            const response = await fetch(
+                `https://rtc.live.cloudflare.com/v1/turn/keys/${envVars.CLOUDFLARE_TURN_KEY_ID.trim()}/credentials/generate-ice-servers`,
+                {
+                    method: "POST",
+                    headers: {
+                        Authorization: `Bearer ${envVars.CLOUDFLARE_TURN_API_TOKEN.trim()}`,
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ ttl: 86400 }),
+                }
+            );
+
+            if (response.ok) {
+                const payload = (await response.json()) as {
+                    iceServers?: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+                };
+                if (payload?.iceServers) {
+                    const cfServers = Array.isArray(payload.iceServers)
+                        ? payload.iceServers
+                        : [payload.iceServers];
+
+                    sendResponse(res, {
+                        success: true,
+                        statusCode: httpStatus.OK,
+                        message: "Cloudflare TURN ICE servers generated",
+                        data: {
+                            provider: "cloudflare",
+                            iceServers: [...defaultStunServers, ...cfServers],
+                        },
+                    });
+                    return;
+                }
+            } else {
+                const errText = await response.text();
+                cloudflareDebug = `Cloudflare TURN API ${response.status}: ${errText}`;
+            }
+        } catch (err) {
+            cloudflareDebug = `Cloudflare TURN fetch error: ${(err as Error).message}`;
+        }
+    } else {
+        cloudflareDebug = "CLOUDFLARE_TURN_KEY_ID or CLOUDFLARE_TURN_API_TOKEN not loaded in env";
+    }
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Fallback ICE servers retrieved",
+        data: {
+            provider: "fallback",
+            ...(envVars.NODE_ENV === "development" && cloudflareDebug
+                ? { debug: cloudflareDebug }
+                : {}),
+            iceServers: [
+                ...defaultStunServers,
+                {
+                    urls: "turn:openrelay.metered.ca:80",
+                    username: "openrelayproject",
+                    credential: "openrelayproject",
+                },
+                {
+                    urls: "turn:openrelay.metered.ca:443?transport=tcp",
+                    username: "openrelayproject",
+                    credential: "openrelayproject",
+                },
+            ],
+        },
+    });
+});
 
 export const AuthControllers = {
     credentialsLogin,
@@ -173,5 +256,6 @@ export const AuthControllers = {
     setPassword,
     forgotPassword,
     changePassword,
-    googleCallbackController
+    googleCallbackController,
+    getIceServers
 }

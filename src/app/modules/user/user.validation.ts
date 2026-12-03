@@ -54,3 +54,20 @@ export const reportUserSchema = z.object({
   reportedUserId: z.string().min(1, { message: "User ID is required" }),
   reason: z.string().min(10, { message: "Reason must be at least 10 characters" }),
 });
+
+export const updatePublicKeySchema = z.object({
+  publicKey: z.string().min(20, { message: "Valid E2EE public key is required" }),
+});
+
+export const updateKeyBackupSchema = z.object({
+  ciphertext: z.string().min(10, { message: "Encrypted backup ciphertext is required" }),
+  iv: z.string().min(8, { message: "IV is required" }),
+  salt: z.string().min(8, { message: "Salt is required" }),
+});
+
+export const updateProfileSchema = z.object({
+  name: z.string().trim().min(2, { message: "Name must be at least 2 characters" }).max(80).optional(),
+  phone: z.string().trim().max(30).optional(),
+  address: z.string().trim().max(200).optional(),
+  allowFriendRequests: z.union([z.boolean(), z.string()]).optional(),
+});

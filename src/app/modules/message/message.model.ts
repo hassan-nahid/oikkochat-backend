@@ -18,7 +18,6 @@ const MessageSchema = new Schema<IMessage>(
         receiver: {
             type: Schema.Types.ObjectId,
             ref: "User",
-            required: true,
             index: true,
         },
         messageType: {
@@ -39,12 +38,53 @@ const MessageSchema = new Schema<IMessage>(
         fileSize: {
             type: Number,
         },
+        fileMetadata: {
+            iv: { type: String },
+            mimeType: { type: String },
+            duration: { type: Number },
+        },
+        isEncrypted: {
+            type: Boolean,
+            default: false,
+        },
+        encryption: {
+            iv: { type: String },
+            keyVersion: { type: Number, default: 1 },
+            algorithm: { type: String, default: "AES-GCM" },
+        },
+        replyTo: {
+            type: Schema.Types.ObjectId,
+            ref: "Message",
+        },
+        reactions: [{
+            emoji: { type: String, required: true },
+            userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+        }],
+        readBy: [{
+            userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            readAt: { type: Date, default: Date.now },
+        }],
         status: {
             type: String,
             enum: Object.values(MessageStatus),
             default: MessageStatus.SENT,
         },
+        isEdited: {
+            type: Boolean,
+            default: false,
+        },
+        editedAt: {
+            type: Date,
+        },
+        isPinned: {
+            type: Boolean,
+            default: false,
+        },
         isDeleted: {
+            type: Boolean,
+            default: false,
+        },
+        isDeletedForEveryone: {
             type: Boolean,
             default: false,
         },
