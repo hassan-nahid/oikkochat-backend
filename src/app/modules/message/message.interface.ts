@@ -58,6 +58,7 @@ export interface IMessage {
     isEdited?: boolean;
     editedAt?: Date;
     isPinned?: boolean;
+    expiresAt?: Date;
     isDeleted?: boolean;
     isDeletedForEveryone?: boolean;
     deletedBy?: Types.ObjectId[];

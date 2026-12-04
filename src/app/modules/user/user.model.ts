@@ -146,6 +146,15 @@ const UserSchema = new Schema<IUser>(
             updatedAt: { type: Date },
         },
 
+        // Web Push Subscriptions
+        pushSubscriptions: [{
+            endpoint: { type: String, required: true },
+            keys: {
+                p256dh: { type: String, required: true },
+                auth: { type: String, required: true },
+            },
+        }],
+
     },
     {
         timestamps: true, // automatically add createdAt + updatedAt

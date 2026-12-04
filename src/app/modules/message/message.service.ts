@@ -113,6 +113,11 @@ const sendMessage = async (
         options.conversationId
     );
 
+    const expiresAt =
+        conversation.disappearingSeconds && conversation.disappearingSeconds > 0
+            ? new Date(Date.now() + conversation.disappearingSeconds * 1000)
+            : undefined;
+
     const message = await Message.create({
         conversationId: conversation._id,
         sender: senderId,
@@ -122,6 +127,7 @@ const sendMessage = async (
         isEncrypted: Boolean(options.isEncrypted),
         ...(options.encryption ? { encryption: options.encryption } : {}),
         ...(options.replyTo ? { replyTo: new Types.ObjectId(options.replyTo) } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
         status: MessageStatus.SENT,
         readBy: [{ userId: new Types.ObjectId(senderId), readAt: new Date() }],
     });
@@ -178,6 +184,11 @@ const sendFileMessage = async (
         throw new AppError(httpStatus.INTERNAL_SERVER_ERROR, "File upload failed");
     }
 
+    const expiresAt =
+        conversation.disappearingSeconds && conversation.disappearingSeconds > 0
+            ? new Date(Date.now() + conversation.disappearingSeconds * 1000)
+            : undefined;
+
     const message = await Message.create({
         conversationId: conversation._id,
         sender: senderId,
@@ -195,6 +206,7 @@ const sendFileMessage = async (
         isEncrypted: Boolean(extra?.isEncrypted),
         ...(extra?.encryption ? { encryption: extra.encryption } : {}),
         ...(extra?.replyTo ? { replyTo: new Types.ObjectId(extra.replyTo) } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
         status: MessageStatus.SENT,
         readBy: [{ userId: new Types.ObjectId(senderId), readAt: new Date() }],
     });
@@ -419,6 +431,23 @@ const deleteMessageForEveryone = async (userId: string, messageId: string) => {
     return message;
 };
 
+// Toggle pin on a message
+const togglePinMessage = async (userId: string, messageId: string) => {
+    const message = await Message.findById(messageId);
+    if (!message) {
+        throw new AppError(httpStatus.NOT_FOUND, "Message not found");
+    }
+    const conversation = await Conversation.findById(message.conversationId);
+    if (!conversation || !conversation.participants.some((p) => p.toString() === userId)) {
+        throw new AppError(httpStatus.FORBIDDEN, "You are not a member of this conversation");
+    }
+
+    message.isPinned = !message.isPinned;
+    await message.save();
+    await message.populate("sender", "name username picture");
+    return message;
+};
+
 export const MessageService = {
     getOrCreateConversation,
     sendMessage,
@@ -431,4 +460,5 @@ export const MessageService = {
     toggleReaction,
     deleteMessage,
     deleteMessageForEveryone,
+    togglePinMessage,
 };

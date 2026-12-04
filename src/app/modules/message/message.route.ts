@@ -63,6 +63,12 @@ router.post(
     MessageController.toggleReaction
 );
 
+router.patch(
+    "/:messageId/pin",
+    checkAuth(...allRoles),
+    MessageController.togglePinMessage
+);
+
 router.delete(
     "/:messageId/everyone",
     checkAuth(...allRoles),

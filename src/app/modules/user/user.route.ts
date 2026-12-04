@@ -101,6 +101,24 @@ router.get("/e2ee/backup",
     checkAuth(...Object.values(Role)),
     UserController.getKeyBackup)
 
+// Web Push subscriptions
+router.get("/push/vapid-key",
+    checkAuth(...Object.values(Role)),
+    UserController.getVapidPublicKey)
+
+router.post("/push/subscribe",
+    checkAuth(...Object.values(Role)),
+    UserController.subscribePush)
+
+router.post("/push/unsubscribe",
+    checkAuth(...Object.values(Role)),
+    UserController.unsubscribePush)
+
+// Shareable username lookup
+router.get("/by-username/:username",
+    checkAuth(...Object.values(Role)),
+    UserController.getUserByUsername)
+
 router.get("/:userId", 
     checkAuth(...Object.values(Role)),
     UserController.getSingleUser)

@@ -76,6 +76,16 @@ const ConversationSchema = new Schema<IConversation>(
             type: Number,
             default: 1,
         },
+        disappearingSeconds: {
+            type: Number,
+            default: 0,
+        },
+        inviteCode: {
+            type: String,
+            unique: true,
+            sparse: true,
+            index: true,
+        },
     },
     {
         timestamps: true,

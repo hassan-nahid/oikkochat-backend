@@ -177,6 +177,71 @@ const updateGroupKeys = catchAsync(async (req: Request, res: Response) => {
     });
 });
 
+const updateDisappearingTimer = catchAsync(async (req: Request, res: Response) => {
+    const user = req.user as JwtPayload;
+    const result = await ConversationService.updateDisappearingTimer(
+        user.userId,
+        req.params.conversationId,
+        Number(req.body.disappearingSeconds) || 0
+    );
+
+    try {
+        const io = getIO();
+        if (io) {
+            io.to(`conversation:${req.params.conversationId}`).emit("group-updated", result);
+        }
+    } catch {
+        // Non-blocking
+    }
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Disappearing messages timer updated",
+        data: result,
+    });
+});
+
+const getInviteCode = catchAsync(async (req: Request, res: Response) => {
+    const user = req.user as JwtPayload;
+    const result = await ConversationService.getOrCreateGroupInviteCode(
+        user.userId,
+        req.params.conversationId
+    );
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Group invite link ready",
+        data: result,
+    });
+});
+
+const joinByInviteCode = catchAsync(async (req: Request, res: Response) => {
+    const user = req.user as JwtPayload;
+    const result = await ConversationService.joinGroupByInviteCode(
+        user.userId,
+        req.params.inviteCode
+    );
+
+    try {
+        const io = getIO();
+        if (io && result) {
+            joinUsersToConversationRoom(result._id.toString(), [user.userId]);
+            io.to(`conversation:${result._id.toString()}`).emit("group-updated", result);
+        }
+    } catch {
+        // Non-blocking
+    }
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Joined group successfully",
+        data: result,
+    });
+});
+
 export const ConversationController = {
     getConversations,
     getConversationById,
@@ -186,4 +251,7 @@ export const ConversationController = {
     removeMember,
     leaveGroup,
     updateGroupKeys,
+    updateDisappearingTimer,
+    getInviteCode,
+    joinByInviteCode,
 };

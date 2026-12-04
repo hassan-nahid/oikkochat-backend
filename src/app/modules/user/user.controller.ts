@@ -6,6 +6,7 @@ import { JwtPayload } from "jsonwebtoken"
 import { UserService } from "./user.service"
 import { emitToUser } from "../../socket/socket"
 import { OTPService } from "../otp/otp.service"
+import { envVars } from "../../config/env"
 
 
 const createUser = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
@@ -280,6 +281,51 @@ const updateProfile = catchAsync(async (req: Request, res: Response) => {
     })
 })
 
+const getVapidPublicKey = catchAsync(async (_req: Request, res: Response) => {
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "VAPID public key retrieved",
+        data: { publicKey: envVars.VAPID_PUBLIC_KEY || null }
+    })
+})
+
+const subscribePush = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const result = await UserService.savePushSubscription(decodedToken.userId, req.body)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Push notifications enabled",
+        data: result
+    })
+})
+
+const unsubscribePush = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload
+    const result = await UserService.removePushSubscription(decodedToken.userId, req.body?.endpoint)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "Push notifications disabled",
+        data: result
+    })
+})
+
+const getUserByUsername = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload | undefined
+    const result = await UserService.getUserByUsername(req.params.username, decodedToken?.userId)
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "User profile retrieved",
+        data: result
+    })
+})
+
 export const UserController = {
     createUser,
     getMe,
@@ -297,5 +343,9 @@ export const UserController = {
     getPublicKey,
     saveKeyBackup,
     getKeyBackup,
-    updateProfile
+    updateProfile,
+    getVapidPublicKey,
+    subscribePush,
+    unsubscribePush,
+    getUserByUsername
 }

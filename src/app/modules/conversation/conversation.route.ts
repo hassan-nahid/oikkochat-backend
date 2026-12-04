@@ -52,4 +52,22 @@ router.put(
     ConversationController.updateGroupKeys
 );
 
+router.patch(
+    "/:conversationId/disappearing",
+    checkAuth(...allRoles),
+    ConversationController.updateDisappearingTimer
+);
+
+router.post(
+    "/group/:conversationId/invite-code",
+    checkAuth(...allRoles),
+    ConversationController.getInviteCode
+);
+
+router.post(
+    "/group/join/:inviteCode",
+    checkAuth(...allRoles),
+    ConversationController.joinByInviteCode
+);
+
 export const ConversationRoutes = router;

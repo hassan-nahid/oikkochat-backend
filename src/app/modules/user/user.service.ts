@@ -510,6 +510,62 @@ const updateProfile = async (
     return updatedUser;
 };
 
+// Save Web Push subscription for current user
+const savePushSubscription = async (
+    userId: string,
+    subscription: { endpoint: string; keys: { p256dh: string; auth: string } }
+) => {
+    if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+        throw new AppError(httpStatus.BAD_REQUEST, "Invalid push subscription payload");
+    }
+
+    await User.findByIdAndUpdate(userId, {
+        $pull: { pushSubscriptions: { endpoint: subscription.endpoint } },
+    });
+
+    await User.findByIdAndUpdate(userId, {
+        $push: { pushSubscriptions: subscription },
+    });
+
+    return { subscribed: true };
+};
+
+const removePushSubscription = async (userId: string, endpoint: string) => {
+    if (endpoint) {
+        await User.findByIdAndUpdate(userId, {
+            $pull: { pushSubscriptions: { endpoint } },
+        });
+    }
+    return { subscribed: false };
+};
+
+// Public/shareable lookup by username (/u/:username)
+const getUserByUsername = async (username: string, requesterId?: string) => {
+    const clean = username.replace(/^@/, "").toLowerCase().trim();
+    const user = await User.findOne({ username: clean, isDeleted: false })
+        .select("_id name username picture isOnline lastSeen allowFriendRequests")
+        .lean();
+
+    if (!user) {
+        throw new AppError(httpStatus.NOT_FOUND, "User not found");
+    }
+
+    let relationshipStatus = "none";
+    if (requesterId) {
+        const requester = await User.findById(requesterId)
+            .select("friends blockedUsers sentRequests pendingRequests")
+            .lean();
+        const uid = user._id.toString();
+        if (uid === requesterId) relationshipStatus = "self";
+        else if (requester?.friends?.some((f) => f.toString() === uid)) relationshipStatus = "friend";
+        else if (requester?.blockedUsers?.some((b) => b.toString() === uid)) relationshipStatus = "blocked";
+        else if (requester?.sentRequests?.some((s) => s.toString() === uid)) relationshipStatus = "request_sent";
+        else if (requester?.pendingRequests?.some((p) => p.toString() === uid)) relationshipStatus = "request_received";
+    }
+
+    return { ...user, relationshipStatus };
+};
+
 export const UserService = {
     createUser,
     getMe,
@@ -528,5 +584,8 @@ export const UserService = {
     getPublicKey,
     saveKeyBackup,
     getKeyBackup,
-    updateProfile
+    updateProfile,
+    savePushSubscription,
+    removePushSubscription,
+    getUserByUsername
 }

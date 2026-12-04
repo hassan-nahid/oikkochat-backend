@@ -28,6 +28,8 @@ export interface IConversation {
     mutedBy?: Map<string, boolean>;
     encryptedGroupKeys?: Map<string, IEncryptedGroupKeyEntry>;
     keyVersion?: number;
+    disappearingSeconds?: number;
+    inviteCode?: string;
     createdAt?: Date;
     updatedAt?: Date;
 }

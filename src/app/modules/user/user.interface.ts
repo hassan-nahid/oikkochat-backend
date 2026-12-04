@@ -81,6 +81,15 @@ export interface IUser {
         updatedAt?: Date;
     };
 
+    // Web Push Subscriptions
+    pushSubscriptions?: {
+        endpoint: string;
+        keys: {
+            p256dh: string;
+            auth: string;
+        };
+    }[];
+
     // Profile flags
     createdAt?: Date;
     updatedAt?: Date;

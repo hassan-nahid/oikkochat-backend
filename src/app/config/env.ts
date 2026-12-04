@@ -34,6 +34,9 @@ interface EnvConfig {
     REDIS_PASSWORD: string;
     CLOUDFLARE_TURN_KEY_ID?: string;
     CLOUDFLARE_TURN_API_TOKEN?: string;
+    VAPID_PUBLIC_KEY?: string;
+    VAPID_PRIVATE_KEY?: string;
+    VAPID_SUBJECT?: string;
 }
 
 const loadEnvVaribales = (): EnvConfig => {
@@ -92,6 +95,9 @@ const loadEnvVaribales = (): EnvConfig => {
         REDIS_PASSWORD: process.env.REDIS_PASSWORD as string,
         CLOUDFLARE_TURN_KEY_ID: process.env.CLOUDFLARE_TURN_KEY_ID,
         CLOUDFLARE_TURN_API_TOKEN: process.env.CLOUDFLARE_TURN_API_TOKEN,
+        VAPID_PUBLIC_KEY: process.env.VAPID_PUBLIC_KEY,
+        VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
+        VAPID_SUBJECT: process.env.VAPID_SUBJECT || "mailto:support@oikko.me",
     }
 }
 

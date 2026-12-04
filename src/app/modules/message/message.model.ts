@@ -80,6 +80,9 @@ const MessageSchema = new Schema<IMessage>(
             type: Boolean,
             default: false,
         },
+        expiresAt: {
+            type: Date,
+        },
         isDeleted: {
             type: Boolean,
             default: false,
@@ -101,8 +104,9 @@ const MessageSchema = new Schema<IMessage>(
     }
 );
 
-// Indexes for efficient querying
+// Indexes for efficient querying & automatic TTL deletion for disappearing messages
 MessageSchema.index({ conversationId: 1, createdAt: -1 });
 MessageSchema.index({ sender: 1, receiver: 1 });
+MessageSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const Message = model<IMessage>("Message", MessageSchema);

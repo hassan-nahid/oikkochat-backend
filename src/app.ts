@@ -1,4 +1,5 @@
 import express, { type Request, type Response } from "express";
+import compression from "compression";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
@@ -19,6 +20,7 @@ app.disable("x-powered-by");
 app.set("trust proxy", 1);
 
 app.use(helmet());
+app.use(compression());
 app.use(logHttpRequests);
 app.use(apiRateLimiter);
 

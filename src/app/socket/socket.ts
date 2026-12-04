@@ -8,6 +8,7 @@ import { Message } from "../modules/message/message.model";
 import { MessageStatus, MessageType, IMessageEncryption } from "../modules/message/message.interface";
 import { envVars } from "../config/env";
 import { logger } from "../utils/logger";
+import { sendPushToUsers } from "../utils/webPush";
 
 // Multi-device online presence: userId -> Set<socketId>
 const onlineUsers = new Map<string, Set<string>>();
@@ -380,6 +381,13 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                     name: data.name,
                     picture: data.picture,
                     callType: cType,
+                });
+
+                sendPushToUsers([data.userToCall], {
+                    title: `Incoming ${cType === "video" ? "Video" : "Audio"} Call`,
+                    body: `${data.name} is calling you on Oikko.me`,
+                    url: "/chat",
+                    tag: `call-${userId}`,
                 });
             }
         );

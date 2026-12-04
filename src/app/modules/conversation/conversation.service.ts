@@ -47,6 +47,8 @@ const formatConversationForUser = (conv: any, userId: string) => {
         lastMessageAt: conv.lastMessageAt || conv.createdAt,
         unreadCount,
         keyVersion: conv.keyVersion || 1,
+        disappearingSeconds: conv.disappearingSeconds || 0,
+        inviteCode: conv.inviteCode || null,
         myEncryptedGroupKey: myGroupKey,
         createdAt: conv.createdAt,
         updatedAt: conv.updatedAt,
@@ -303,6 +305,60 @@ const updateGroupKeys = async (
     return getConversationById(userId, conversationId);
 };
 
+const updateDisappearingTimer = async (
+    userId: string,
+    conversationId: string,
+    disappearingSeconds: number
+) => {
+    const conv = await Conversation.findById(conversationId);
+    if (!conv) {
+        throw new AppError(httpStatus.NOT_FOUND, "Conversation not found");
+    }
+    const isMember = conv.participants.some((p) => p.toString() === userId);
+    if (!isMember) {
+        throw new AppError(httpStatus.FORBIDDEN, "You are not a member of this conversation");
+    }
+
+    conv.disappearingSeconds = Math.max(0, Number(disappearingSeconds) || 0);
+    await conv.save();
+    return getConversationById(userId, conversationId);
+};
+
+const getOrCreateGroupInviteCode = async (userId: string, conversationId: string) => {
+    const conv = await Conversation.findById(conversationId);
+    if (!conv || conv.type !== ConversationType.GROUP) {
+        throw new AppError(httpStatus.NOT_FOUND, "Group conversation not found");
+    }
+    const isMember = conv.participants.some((p) => p.toString() === userId);
+    if (!isMember) {
+        throw new AppError(httpStatus.FORBIDDEN, "You are not a member of this group");
+    }
+
+    if (!conv.inviteCode) {
+        conv.inviteCode = `${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-4)}`;
+        await conv.save();
+    }
+
+    return { inviteCode: conv.inviteCode, conversationId: conv._id };
+};
+
+const joinGroupByInviteCode = async (userId: string, inviteCode: string) => {
+    const conv = await Conversation.findOne({ inviteCode, type: ConversationType.GROUP });
+    if (!conv) {
+        throw new AppError(httpStatus.NOT_FOUND, "Invalid or expired invite link");
+    }
+
+    const alreadyMember = conv.participants.some((p) => p.toString() === userId);
+    if (!alreadyMember) {
+        conv.participants.push(new Types.ObjectId(userId));
+        conv.unreadCount?.set(userId, 0);
+        conv.isArchived?.set(userId, false);
+        await conv.save();
+    }
+
+    return getConversationById(userId, conv._id.toString());
+};
+
 export const ConversationService = {
     getUserConversations,
     getConversationById,
@@ -312,5 +368,8 @@ export const ConversationService = {
     removeGroupMember,
     leaveGroup,
     updateGroupKeys,
+    updateDisappearingTimer,
+    getOrCreateGroupInviteCode,
+    joinGroupByInviteCode,
     formatConversationForUser,
 };

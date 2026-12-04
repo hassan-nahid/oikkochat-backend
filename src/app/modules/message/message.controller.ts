@@ -7,6 +7,7 @@ import { MessageService } from "./message.service";
 import { MessageType } from "./message.interface";
 import { Conversation } from "../conversation/conversation.model";
 import { emitToConversation, emitToUser, joinUsersToConversationRoom } from "../../socket/socket";
+import { sendPushToUsers } from "../../utils/webPush";
 
 const sendMessage = catchAsync(async (req: Request, res: Response) => {
     const decodedToken = req.user as JwtPayload;
@@ -28,6 +29,21 @@ const sendMessage = catchAsync(async (req: Request, res: Response) => {
         emitToConversation(convId, "new-message", result, decodedToken.userId);
         if (receiverId) {
             emitToUser(receiverId, "new-message", result);
+        }
+
+        // Send Web Push notification to other participants
+        const conv = await Conversation.findById(convId).select("participants name type").lean();
+        if (conv) {
+            const recipients = conv.participants
+                .map((p) => p.toString())
+                .filter((id) => id !== decodedToken.userId);
+            const senderName = (result.sender as any)?.name || "Oikko.me";
+            sendPushToUsers(recipients, {
+                title: conv.type === "group" ? `${conv.name || "Group"} • ${senderName}` : senderName,
+                body: isEncrypted ? "New encrypted message" : content.slice(0, 120),
+                url: "/chat",
+                tag: `conv-${convId}`,
+            });
         }
     } catch {
         // Non-blocking socket emit
@@ -94,6 +110,21 @@ const sendFileMessage = catchAsync(async (req: Request, res: Response) => {
         emitToConversation(convId, "new-message", result, decodedToken.userId);
         if (receiverId) {
             emitToUser(receiverId, "new-message", result);
+        }
+
+        // Send Web Push notification to other participants
+        const conv = await Conversation.findById(convId).select("participants name type").lean();
+        if (conv) {
+            const recipients = conv.participants
+                .map((p) => p.toString())
+                .filter((id) => id !== decodedToken.userId);
+            const senderName = (result.sender as any)?.name || "Oikko.me";
+            sendPushToUsers(recipients, {
+                title: conv.type === "group" ? `${conv.name || "Group"} • ${senderName}` : senderName,
+                body: isEncrypted ? "New encrypted message" : content.slice(0, 120),
+                url: "/chat",
+                tag: `conv-${convId}`,
+            });
         }
     } catch {
         // Non-blocking socket emit
@@ -277,6 +308,31 @@ const deleteMessageForEveryone = catchAsync(async (req: Request, res: Response) 
     });
 });
 
+const togglePinMessage = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload;
+    const result = await MessageService.togglePinMessage(
+        decodedToken.userId,
+        req.params.messageId
+    );
+
+    try {
+        emitToConversation(result.conversationId.toString(), "message-pinned", {
+            messageId: result._id,
+            conversationId: result.conversationId,
+            isPinned: result.isPinned,
+        });
+    } catch {
+        // Non-blocking
+    }
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: result.isPinned ? "Message pinned" : "Message unpinned",
+        data: result,
+    });
+});
+
 export const MessageController = {
     sendMessage,
     sendFileMessage,
@@ -288,4 +344,5 @@ export const MessageController = {
     toggleReaction,
     deleteMessage,
     deleteMessageForEveryone,
+    togglePinMessage,
 };
