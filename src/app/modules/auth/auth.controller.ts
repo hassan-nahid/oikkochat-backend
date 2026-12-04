@@ -52,9 +52,9 @@ const credentialsLogin = catchAsync(async (req: Request, res: Response, next: Ne
 
 })
 const getNewAccessToken = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
-    const refreshToken = req.cookies.refreshToken;
+    const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
     if (!refreshToken) {
-        throw new AppError(httpStatus.BAD_REQUEST, "No refresh token recieved from cookies")
+        throw new AppError(httpStatus.BAD_REQUEST, "No refresh token received")
     }
     const tokenInfo = await AuthServices.getNewAccessToken(refreshToken as string)
 
@@ -164,7 +164,7 @@ const googleCallbackController = catchAsync(async (req: Request, res: Response, 
 
     const frontendUrl = envVars.FRONTEND_URL.replace(/\/$/, "");
     res.redirect(
-        `${frontendUrl}/auth/google/callback#accessToken=${encodeURIComponent(tokenInfo.accessToken)}&redirect=${encodeURIComponent(redirectTo || "chat")}`
+        `${frontendUrl}/auth/google/callback#accessToken=${encodeURIComponent(tokenInfo.accessToken)}&refreshToken=${encodeURIComponent(tokenInfo.refreshToken)}&redirect=${encodeURIComponent(redirectTo || "chat")}`
     )
 })
 

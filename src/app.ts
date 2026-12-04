@@ -59,6 +59,14 @@ app.use(passport.session());
 
 app.use("/api/v1", router);
 
+app.get("/api/v1/health", (_req: Request, res: Response) => {
+    res.status(200).json({
+        success: true,
+        status: "ok",
+        timestamp: new Date().toISOString(),
+    });
+});
+
 app.get("/", (_req: Request, res: Response) => {
     res.status(200).json({
         message: "Server is running",
