@@ -16,7 +16,7 @@ const onlineUsers = new Map<string, Set<string>>();
 // Typing timeouts: `${userId}-${targetId}` -> timeout
 const typingTimeouts = new Map<string, NodeJS.Timeout>();
 
-// Active 1-on-1 calls for automatic call logging
+// Active 1-on-1 calls for automatic call logging + replay when callee opens app from push notification
 const activeDirectCalls = new Map<
     string,
     {
@@ -25,6 +25,11 @@ const activeDirectCalls = new Map<
         callType: "video" | "audio";
         startedAt: number;
         answeredAt?: number;
+        signal?: unknown;
+        from?: string;
+        name?: string;
+        picture?: string;
+        queuedIceCandidates?: unknown[];
     }
 >();
 
@@ -147,6 +152,32 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         // Join personal rooms (both `user:<id>` and raw `<id>` for backward compatibility)
         socket.join(`user:${userId}`);
         socket.join(userId);
+
+        // If someone is currently ringing this user (e.g. user just tapped Push Notification to open app),
+        // immediately replay the pending incoming call screen & queued ICE candidates!
+        for (const [callKey, call] of activeDirectCalls.entries()) {
+            const ageMs = Date.now() - call.startedAt;
+            if (call.calleeId === userId && !call.answeredAt && call.signal && ageMs < 65_000) {
+                socket.emit("call-user", {
+                    signal: call.signal,
+                    from: call.from || call.callerId,
+                    name: call.name || "Caller",
+                    picture: call.picture,
+                    callType: call.callType,
+                });
+                if (call.queuedIceCandidates?.length) {
+                    call.queuedIceCandidates.forEach((candidate) => {
+                        socket.emit("ice-candidate", {
+                            from: call.callerId,
+                            candidate,
+                        });
+                    });
+                }
+                break;
+            } else if (!call.answeredAt && ageMs >= 65_000) {
+                activeDirectCalls.delete(callKey);
+            }
+        }
 
         // Join all conversation rooms this user belongs to
         const userConversations = await Conversation.find({ participants: userId }).select("_id").lean();
@@ -361,18 +392,31 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 callType: "video" | "audio";
             }) => {
                 const cType = data.callType || "video";
-                if (!onlineUsers.has(data.userToCall)) {
-                    socket.emit("call-unavailable", {
-                        userToCall: data.userToCall,
-                        reason: "User is offline",
-                    });
-                    await persistCallLog({
-                        callerId: userId,
-                        calleeId: data.userToCall,
-                        callType: cType,
-                        outcome: "missed",
-                    });
-                    return;
+                const calleeOnline = onlineUsers.has(data.userToCall);
+
+                // Even if callee is offline/backgrounded, keep ringing if they can receive a push notification
+                if (!calleeOnline) {
+                    const callee = await User.findById(data.userToCall)
+                        .select("fcmTokens pushSubscriptions")
+                        .lean();
+                    const canReachViaPush = Boolean(
+                        (callee?.fcmTokens && callee.fcmTokens.length > 0) ||
+                        (callee?.pushSubscriptions && callee.pushSubscriptions.length > 0)
+                    );
+
+                    if (!canReachViaPush) {
+                        socket.emit("call-unavailable", {
+                            userToCall: data.userToCall,
+                            reason: "User is offline",
+                        });
+                        await persistCallLog({
+                            callerId: userId,
+                            calleeId: data.userToCall,
+                            callType: cType,
+                            outcome: "missed",
+                        });
+                        return;
+                    }
                 }
 
                 const callKey = getCallKey(userId, data.userToCall);
@@ -381,19 +425,26 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                     calleeId: data.userToCall,
                     callType: cType,
                     startedAt: Date.now(),
-                });
-
-                emitToUser(data.userToCall, "call-user", {
                     signal: data.signalData,
                     from: data.from,
                     name: data.name,
                     picture: data.picture,
-                    callType: cType,
+                    queuedIceCandidates: [],
                 });
+
+                if (calleeOnline) {
+                    emitToUser(data.userToCall, "call-user", {
+                        signal: data.signalData,
+                        from: data.from,
+                        name: data.name,
+                        picture: data.picture,
+                        callType: cType,
+                    });
+                }
 
                 sendPushToUsers([data.userToCall], {
                     title: `Incoming ${cType === "video" ? "Video" : "Audio"} Call`,
-                    body: `${data.name} is calling you on Oikko.me`,
+                    body: `${data.name} is calling you — tap to answer`,
                     url: "/chat",
                     tag: `call-${userId}`,
                 });
@@ -430,6 +481,14 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         });
 
         socket.on("ice-candidate", (data: { to: string; candidate: unknown }) => {
+            const callKey = getCallKey(userId, data.to);
+            const existing = activeDirectCalls.get(callKey);
+            if (existing && !existing.answeredAt && existing.callerId === userId) {
+                existing.queuedIceCandidates = existing.queuedIceCandidates || [];
+                if (existing.queuedIceCandidates.length < 40) {
+                    existing.queuedIceCandidates.push(data.candidate);
+                }
+            }
             emitToUser(data.to, "ice-candidate", {
                 from: userId,
                 candidate: data.candidate,
