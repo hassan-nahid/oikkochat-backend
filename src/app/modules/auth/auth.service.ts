@@ -13,13 +13,13 @@ import { sendEmail } from "../../utils/sendEmail";
 
 
 const getNewAccessToken = async (refreshToken: string) => {
-    const newAccessToken = await createNewAccessTokenWithRefreshToken(refreshToken)
+    const tokens = await createNewAccessTokenWithRefreshToken(refreshToken);
 
     return {
-        accessToken: newAccessToken
-    }
-
-}
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+    };
+};
 const resetPassword = async (payload: Record<string, any>, decodedToken: JwtPayload) => {
     if (payload.id != decodedToken.userId) {
         throw new AppError(401, "You can not reset your password")
