@@ -326,6 +326,30 @@ const getUserByUsername = catchAsync(async (req: Request, res: Response) => {
     })
 })
 
+const registerFcmToken = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload;
+    const result = await UserService.registerFcmToken(decodedToken.userId, req.body.token);
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "FCM device token registered",
+        data: result,
+    });
+});
+
+const unregisterFcmToken = catchAsync(async (req: Request, res: Response) => {
+    const decodedToken = req.user as JwtPayload;
+    const result = await UserService.unregisterFcmToken(decodedToken.userId, req.body.token);
+
+    sendResponse(res, {
+        success: true,
+        statusCode: httpStatus.OK,
+        message: "FCM device token unregistered",
+        data: result,
+    });
+});
+
 export const UserController = {
     createUser,
     getMe,
@@ -347,5 +371,7 @@ export const UserController = {
     getVapidPublicKey,
     subscribePush,
     unsubscribePush,
+    registerFcmToken,
+    unregisterFcmToken,
     getUserByUsername
 }

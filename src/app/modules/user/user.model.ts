@@ -155,6 +155,11 @@ const UserSchema = new Schema<IUser>(
             },
         }],
 
+        // Native Mobile FCM Device Tokens (Capacitor Android/iOS)
+        fcmTokens: [{
+            type: String,
+        }],
+
     },
     {
         timestamps: true, // automatically add createdAt + updatedAt

@@ -114,6 +114,15 @@ router.post("/push/unsubscribe",
     checkAuth(...Object.values(Role)),
     UserController.unsubscribePush)
 
+// Native FCM device tokens (Capacitor Android/iOS)
+router.post("/push/fcm-token",
+    checkAuth(...Object.values(Role)),
+    UserController.registerFcmToken)
+
+router.delete("/push/fcm-token",
+    checkAuth(...Object.values(Role)),
+    UserController.unregisterFcmToken)
+
 // Shareable username lookup
 router.get("/by-username/:username",
     checkAuth(...Object.values(Role)),

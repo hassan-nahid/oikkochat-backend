@@ -539,6 +539,31 @@ const removePushSubscription = async (userId: string, endpoint: string) => {
     return { subscribed: false };
 };
 
+// Register native FCM device token (Capacitor Android/iOS)
+const registerFcmToken = async (userId: string, token: string) => {
+    const clean = (token || "").trim();
+    if (!clean) {
+        throw new AppError(httpStatus.BAD_REQUEST, "FCM token is required");
+    }
+
+    await User.findByIdAndUpdate(userId, {
+        $addToSet: { fcmTokens: clean },
+    });
+
+    return { registered: true };
+};
+
+// Unregister native FCM device token (on logout)
+const unregisterFcmToken = async (userId: string, token: string) => {
+    const clean = (token || "").trim();
+    if (clean) {
+        await User.findByIdAndUpdate(userId, {
+            $pull: { fcmTokens: clean },
+        });
+    }
+    return { registered: false };
+};
+
 // Public/shareable lookup by username (/u/:username)
 const getUserByUsername = async (username: string, requesterId?: string) => {
     const clean = username.replace(/^@/, "").toLowerCase().trim();
@@ -587,5 +612,7 @@ export const UserService = {
     updateProfile,
     savePushSubscription,
     removePushSubscription,
+    registerFcmToken,
+    unregisterFcmToken,
     getUserByUsername
 }

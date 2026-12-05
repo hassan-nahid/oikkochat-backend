@@ -90,6 +90,9 @@ export interface IUser {
         };
     }[];
 
+    // Native Mobile FCM Device Tokens (Capacitor Android/iOS)
+    fcmTokens?: string[];
+
     // Profile flags
     createdAt?: Date;
     updatedAt?: Date;
