@@ -659,6 +659,28 @@ export const initializeSocket = (httpServer: HTTPServer) => {
 
             // Only mark offline if ALL devices for this user disconnected
             if (!onlineUsers.has(userId)) {
+                // Clean up any active 1-on-1 call if caller/callee dropped completely
+                for (const [callKey, call] of activeDirectCalls.entries()) {
+                    if (call.callerId === userId || call.calleeId === userId) {
+                        const peerId = call.callerId === userId ? call.calleeId : call.callerId;
+                        activeDirectCalls.delete(callKey);
+                        emitToUser(peerId, "end-call", { from: userId });
+                        sendPushToUsers([peerId], {
+                            type: "call-ended",
+                            title: "Call ended",
+                            body: "",
+                        });
+                        if (!call.answeredAt) {
+                            await persistCallLog({
+                                callerId: call.callerId,
+                                calleeId: call.calleeId,
+                                callType: call.callType,
+                                outcome: "missed",
+                            });
+                        }
+                    }
+                }
+
                 typingTimeouts.forEach((timeout, key) => {
                     if (key.startsWith(`${userId}-`)) {
                         clearTimeout(timeout);
