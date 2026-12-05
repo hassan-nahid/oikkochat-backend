@@ -41,12 +41,21 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ extended: true, limit: "50mb" }));
 app.use(sanitizeInput);
 
-// CORS configuration
+// CORS configuration (supports production web origin + Capacitor Android/iOS WebView origins)
+const CAPACITOR_ORIGINS = new Set([
+    "capacitor://localhost",
+    "ionic://localhost",
+    "https://localhost",
+    "http://localhost",
+]);
+
 const corsOptions: cors.CorsOptions = {
     origin: function (origin, callback) {
         if (!origin) return callback(null, true);
         if (!isProduction) return callback(null, true);
-        if (origin === envVars.FRONTEND_URL) return callback(null, true);
+        if (origin === envVars.FRONTEND_URL || CAPACITOR_ORIGINS.has(origin)) {
+            return callback(null, true);
+        }
         callback(new Error("Not allowed by CORS"));
     },
     credentials: true,
