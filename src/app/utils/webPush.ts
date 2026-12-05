@@ -46,7 +46,15 @@ export const isFcmConfigured = () => fcmConfigured;
 
 export const sendPushToUsers = async (
     userIds: string[],
-    payload: { title: string; body: string; url?: string; tag?: string }
+    payload: {
+        title: string;
+        body: string;
+        url?: string;
+        tag?: string;
+        type?: "message" | "call";
+        callerName?: string;
+        callType?: "video" | "audio";
+    }
 ) => {
     if ((!vapidConfigured && !fcmConfigured) || userIds.length === 0) return;
 
@@ -108,27 +116,47 @@ export const sendPushToUsers = async (
                     const tokens = (u.fcmTokens as string[]) || [];
                     if (tokens.length > 0) {
                         try {
+                            const isCall = payload.type === "call";
                             const fcmRes = await getMessaging().sendEachForMulticast({
                                 tokens,
-                                notification: {
+                                // For incoming calls, omit top-level `notification` so Android wakes OikkoMessagingService
+                                // even when app is killed/locked and triggers FullScreenIntent like WhatsApp!
+                                ...(isCall
+                                    ? {}
+                                    : {
+                                          notification: {
+                                              title: payload.title,
+                                              body: payload.body,
+                                          },
+                                      }),
+                                data: {
+                                    type: payload.type || "message",
                                     title: payload.title,
                                     body: payload.body,
-                                },
-                                data: {
+                                    callerName: payload.callerName || "",
+                                    callType: payload.callType || "video",
                                     url: payload.url || "/chat",
                                     tag: payload.tag || "oikko-msg",
                                 },
                                 android: {
                                     priority: "high",
-                                    notification: {
-                                        sound: "default",
-                                        channelId: "oikko_messages",
-                                        tag: payload.tag || "oikko-msg",
-                                    },
+                                    ...(isCall
+                                        ? { ttl: 45 * 1000 }
+                                        : {
+                                              notification: {
+                                                  sound: "default",
+                                                  channelId: "oikko_messages",
+                                                  tag: payload.tag || "oikko-msg",
+                                              },
+                                          }),
                                 },
                                 apns: {
                                     payload: {
                                         aps: {
+                                            alert: {
+                                                title: payload.title,
+                                                body: payload.body,
+                                            },
                                             sound: "default",
                                             badge: 1,
                                         },

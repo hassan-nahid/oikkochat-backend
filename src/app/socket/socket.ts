@@ -443,8 +443,11 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 }
 
                 sendPushToUsers([data.userToCall], {
+                    type: "call",
+                    callerName: data.name,
+                    callType: cType,
                     title: `Incoming ${cType === "video" ? "Video" : "Audio"} Call`,
-                    body: `${data.name} is calling you — tap to answer`,
+                    body: `${data.name} is calling you on Oikko.me`,
                     url: "/chat",
                     tag: `call-${userId}`,
                 });
