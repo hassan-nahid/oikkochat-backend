@@ -38,6 +38,10 @@ export const sendPushToUsers = async (
             body: payload.body,
             url: payload.url || "/chat",
             tag: payload.tag || "oikko-msg",
+            icon: "/icons/icon-192.png",
+            badge: "/icons/icon-192.png",
+            renotify: true,
+            vibrate: [180, 90, 180],
         });
 
         await Promise.all(
