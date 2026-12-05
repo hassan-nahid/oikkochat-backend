@@ -1,8 +1,10 @@
 import webpush from "web-push";
+import admin from "firebase-admin";
 import { envVars } from "../config/env";
 import { User } from "../modules/user/user.model";
 
 let vapidConfigured = false;
+let fcmConfigured = false;
 
 if (envVars.VAPID_PUBLIC_KEY && envVars.VAPID_PRIVATE_KEY) {
     try {
@@ -17,20 +19,45 @@ if (envVars.VAPID_PUBLIC_KEY && envVars.VAPID_PRIVATE_KEY) {
     }
 }
 
+if (
+    envVars.FIREBASE_PROJECT_ID &&
+    envVars.FIREBASE_CLIENT_EMAIL &&
+    envVars.FIREBASE_PRIVATE_KEY
+) {
+    try {
+        if (admin.apps.length === 0) {
+            admin.initializeApp({
+                credential: admin.credential.cert({
+                    projectId: envVars.FIREBASE_PROJECT_ID,
+                    clientEmail: envVars.FIREBASE_CLIENT_EMAIL,
+                    privateKey: envVars.FIREBASE_PRIVATE_KEY,
+                }),
+            });
+        }
+        fcmConfigured = true;
+    } catch {
+        fcmConfigured = false;
+    }
+}
+
 export const isWebPushConfigured = () => vapidConfigured;
+export const isFcmConfigured = () => fcmConfigured;
 
 export const sendPushToUsers = async (
     userIds: string[],
     payload: { title: string; body: string; url?: string; tag?: string }
 ) => {
-    if (!vapidConfigured || userIds.length === 0) return;
+    if ((!vapidConfigured && !fcmConfigured) || userIds.length === 0) return;
 
     try {
         const users = await User.find({
             _id: { $in: userIds },
-            "pushSubscriptions.0": { $exists: true },
+            $or: [
+                { "pushSubscriptions.0": { $exists: true } },
+                { "fcmTokens.0": { $exists: true } },
+            ],
         })
-            .select("_id pushSubscriptions")
+            .select("_id pushSubscriptions fcmTokens")
             .lean();
 
         const serialized = JSON.stringify({
@@ -46,25 +73,90 @@ export const sendPushToUsers = async (
 
         await Promise.all(
             users.map(async (u) => {
-                const subs = (u as any).pushSubscriptions || [];
-                const expiredEndpoints: string[] = [];
+                // 1. Browser / PWA Web Push (VAPID)
+                if (vapidConfigured) {
+                    const subs =
+                        (u.pushSubscriptions as {
+                            endpoint: string;
+                            keys: { p256dh: string; auth: string };
+                        }[]) || [];
+                    const expiredEndpoints: string[] = [];
 
-                await Promise.all(
-                    subs.map(async (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) => {
-                        try {
-                            await webpush.sendNotification(sub, serialized);
-                        } catch (err: any) {
-                            if (err?.statusCode === 404 || err?.statusCode === 410) {
-                                expiredEndpoints.push(sub.endpoint);
+                    await Promise.all(
+                        subs.map(async (sub) => {
+                            try {
+                                await webpush.sendNotification(sub, serialized);
+                            } catch (err: unknown) {
+                                const pushErr = err as { statusCode?: number };
+                                if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
+                                    expiredEndpoints.push(sub.endpoint);
+                                }
                             }
-                        }
-                    })
-                );
+                        })
+                    );
 
-                if (expiredEndpoints.length > 0) {
-                    await User.findByIdAndUpdate(u._id, {
-                        $pull: { pushSubscriptions: { endpoint: { $in: expiredEndpoints } } },
-                    });
+                    if (expiredEndpoints.length > 0) {
+                        await User.findByIdAndUpdate(u._id, {
+                            $pull: { pushSubscriptions: { endpoint: { $in: expiredEndpoints } } },
+                        });
+                    }
+                }
+
+                // 2. Native Capacitor Android / iOS Push (Firebase FCM)
+                if (fcmConfigured) {
+                    const tokens = (u.fcmTokens as string[]) || [];
+                    if (tokens.length > 0) {
+                        try {
+                            const fcmRes = await admin.messaging().sendEachForMulticast({
+                                tokens,
+                                notification: {
+                                    title: payload.title,
+                                    body: payload.body,
+                                },
+                                data: {
+                                    url: payload.url || "/chat",
+                                    tag: payload.tag || "oikko-msg",
+                                },
+                                android: {
+                                    priority: "high",
+                                    notification: {
+                                        sound: "default",
+                                        channelId: "oikko_messages",
+                                        tag: payload.tag || "oikko-msg",
+                                    },
+                                },
+                                apns: {
+                                    payload: {
+                                        aps: {
+                                            sound: "default",
+                                            badge: 1,
+                                        },
+                                    },
+                                },
+                            });
+
+                            const invalidTokens: string[] = [];
+                            fcmRes.responses.forEach((resp, idx) => {
+                                if (!resp.success) {
+                                    const code = resp.error?.code;
+                                    if (
+                                        code === "messaging/registration-token-not-registered" ||
+                                        code === "messaging/invalid-registration-token"
+                                    ) {
+                                        invalidTokens.push(tokens[idx]);
+                                    }
+                                }
+                            });
+
+                            if (invalidTokens.length > 0) {
+                                await User.findByIdAndUpdate(u._id, {
+                                    $pull: { fcmTokens: { $in: invalidTokens } },
+                                });
+                            }
+                        } catch {
+                            // Non-blocking FCM delivery
+                        }
+                    }
                 }
             })
         );

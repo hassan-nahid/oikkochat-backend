@@ -107,6 +107,11 @@ CLOUDFLARE_TURN_API_TOKEN=
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=
 VAPID_SUBJECT=mailto:support@oikko.me
+
+# Firebase Cloud Messaging (FCM) — for Capacitor Android/iOS Push Notifications
+FIREBASE_PROJECT_ID=
+FIREBASE_CLIENT_EMAIL=
+FIREBASE_PRIVATE_KEY=
 ```
 
 ### Scripts
