@@ -146,26 +146,36 @@ const forgotPassword = catchAsync(async (req: Request, res: Response, next: Next
 })
 const googleCallbackController = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
 
-    let redirectTo = req.query.state ? req.query.state as string : "chat"
+    let rawState = req.query.state ? (req.query.state as string) : "chat";
+    const isNativeApp = rawState.startsWith("app:");
+    if (isNativeApp) {
+        rawState = rawState.slice(4);
+    }
 
+    let redirectTo = rawState || "chat";
     if (redirectTo.startsWith("/")) {
-        redirectTo = redirectTo.slice(1)
+        redirectTo = redirectTo.slice(1);
     }
 
     const user = req.user;
 
     if (!user) {
-        throw new AppError(httpStatus.NOT_FOUND, "User Not Found")
+        throw new AppError(httpStatus.NOT_FOUND, "User Not Found");
     }
 
-    const tokenInfo = createUserTokens(user)
+    const tokenInfo = createUserTokens(user);
 
-    setAuthCookie(res, tokenInfo)
+    setAuthCookie(res, tokenInfo);
+
+    const hashFragment = `accessToken=${encodeURIComponent(tokenInfo.accessToken)}&refreshToken=${encodeURIComponent(tokenInfo.refreshToken)}&redirect=${encodeURIComponent(redirectTo || "chat")}`;
+
+    if (isNativeApp) {
+        res.redirect(`me.oikko.app://auth/google/callback#${hashFragment}`);
+        return;
+    }
 
     const frontendUrl = envVars.FRONTEND_URL.replace(/\/$/, "");
-    res.redirect(
-        `${frontendUrl}/auth/google/callback#accessToken=${encodeURIComponent(tokenInfo.accessToken)}&refreshToken=${encodeURIComponent(tokenInfo.refreshToken)}&redirect=${encodeURIComponent(redirectTo || "chat")}`
-    )
+    res.redirect(`${frontendUrl}/auth/google/callback#${hashFragment}`);
 })
 
 const getIceServers = catchAsync(async (_req: Request, res: Response) => {
