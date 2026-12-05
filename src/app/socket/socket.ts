@@ -461,6 +461,12 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 existing.answeredAt = Date.now();
             }
             emitToUser(data.to, "call-accepted", data.signal);
+            // Dismiss ringing call notification on callee's devices immediately
+            sendPushToUsers([userId], {
+                type: "call-ended",
+                title: "Call answered",
+                body: "",
+            });
         });
 
         socket.on("reject-call", async (data: { to: string; reason?: string }) => {
@@ -471,6 +477,11 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             emitToUser(data.to, "call-rejected", {
                 from: userId,
                 reason: data.reason || "Call declined",
+            });
+            sendPushToUsers([userId, data.to], {
+                type: "call-ended",
+                title: "Call declined",
+                body: "",
             });
 
             if (existing) {
@@ -504,6 +515,11 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             activeDirectCalls.delete(callKey);
 
             emitToUser(data.to, "end-call", { from: userId });
+            sendPushToUsers([userId, data.to], {
+                type: "call-ended",
+                title: "Call ended",
+                body: "",
+            });
 
             if (existing) {
                 if (existing.answeredAt) {

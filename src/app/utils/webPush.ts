@@ -51,7 +51,7 @@ export const sendPushToUsers = async (
         body: string;
         url?: string;
         tag?: string;
-        type?: "message" | "call";
+        type?: "message" | "call" | "call-ended";
         callerName?: string;
         callType?: "video" | "audio";
     }
@@ -82,8 +82,8 @@ export const sendPushToUsers = async (
 
         await Promise.all(
             users.map(async (u) => {
-                // 1. Browser / PWA Web Push (VAPID)
-                if (vapidConfigured) {
+                // 1. Browser / PWA Web Push (VAPID) — skip silent call-ended cancel signals
+                if (vapidConfigured && payload.type !== "call-ended") {
                     const subs =
                         (u.pushSubscriptions as {
                             endpoint: string;
@@ -116,12 +116,13 @@ export const sendPushToUsers = async (
                     const tokens = (u.fcmTokens as string[]) || [];
                     if (tokens.length > 0) {
                         try {
-                            const isCall = payload.type === "call";
+                            const isSilentDataOnly =
+                                payload.type === "call" || payload.type === "call-ended";
                             const fcmRes = await getMessaging().sendEachForMulticast({
                                 tokens,
-                                // For incoming calls, omit top-level `notification` so Android wakes OikkoMessagingService
-                                // even when app is killed/locked and triggers FullScreenIntent like WhatsApp!
-                                ...(isCall
+                                // For incoming calls & call-ended cancel signals, omit top-level `notification`
+                                // so Android wakes OikkoMessagingService even when app is killed/locked!
+                                ...(isSilentDataOnly
                                     ? {}
                                     : {
                                           notification: {
@@ -140,7 +141,7 @@ export const sendPushToUsers = async (
                                 },
                                 android: {
                                     priority: "high",
-                                    ...(isCall
+                                    ...(isSilentDataOnly
                                         ? { ttl: 45 * 1000 }
                                         : {
                                               notification: {
@@ -150,18 +151,22 @@ export const sendPushToUsers = async (
                                               },
                                           }),
                                 },
-                                apns: {
-                                    payload: {
-                                        aps: {
-                                            alert: {
-                                                title: payload.title,
-                                                body: payload.body,
-                                            },
-                                            sound: "default",
-                                            badge: 1,
-                                        },
-                                    },
-                                },
+                                ...(payload.type === "call-ended"
+                                    ? {}
+                                    : {
+                                          apns: {
+                                              payload: {
+                                                  aps: {
+                                                      alert: {
+                                                          title: payload.title,
+                                                          body: payload.body,
+                                                      },
+                                                      sound: "default",
+                                                      badge: 1,
+                                                  },
+                                              },
+                                          },
+                                      }),
                             });
 
                             const invalidTokens: string[] = [];
