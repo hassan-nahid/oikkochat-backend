@@ -1,5 +1,6 @@
 import webpush from "web-push";
-import admin from "firebase-admin";
+import { cert, getApps, initializeApp } from "firebase-admin/app";
+import { getMessaging } from "firebase-admin/messaging";
 import { envVars } from "../config/env";
 import { User } from "../modules/user/user.model";
 
@@ -25,9 +26,9 @@ if (
     envVars.FIREBASE_PRIVATE_KEY
 ) {
     try {
-        if (admin.apps.length === 0) {
-            admin.initializeApp({
-                credential: admin.credential.cert({
+        if (getApps().length === 0) {
+            initializeApp({
+                credential: cert({
                     projectId: envVars.FIREBASE_PROJECT_ID,
                     clientEmail: envVars.FIREBASE_CLIENT_EMAIL,
                     privateKey: envVars.FIREBASE_PRIVATE_KEY,
@@ -107,7 +108,7 @@ export const sendPushToUsers = async (
                     const tokens = (u.fcmTokens as string[]) || [];
                     if (tokens.length > 0) {
                         try {
-                            const fcmRes = await admin.messaging().sendEachForMulticast({
+                            const fcmRes = await getMessaging().sendEachForMulticast({
                                 tokens,
                                 notification: {
                                     title: payload.title,
