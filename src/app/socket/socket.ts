@@ -99,10 +99,18 @@ export const joinUsersToConversationRoom = (conversationId: string, userIds: str
     });
 };
 
+const SOCKET_ALLOWED_ORIGINS = [
+    envVars.FRONTEND_URL,
+    "capacitor://localhost",
+    "ionic://localhost",
+    "https://localhost",
+    "http://localhost",
+].filter(Boolean);
+
 export const initializeSocket = (httpServer: HTTPServer) => {
     io = new SocketIOServer(httpServer, {
         cors: {
-            origin: envVars.NODE_ENV === "development" ? true : envVars.FRONTEND_URL,
+            origin: envVars.NODE_ENV === "development" ? true : SOCKET_ALLOWED_ORIGINS,
             credentials: true,
         },
     });
