@@ -537,6 +537,23 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             });
         });
 
+        // Mid-call WebRTC ICE-restart SDP renegotiation (recovers frozen audio / Wi-Fi <-> 4G drops seamlessly)
+        socket.on("call-renegotiate", (data: { to: string; signal: unknown }) => {
+            if (!data?.to || !data?.signal) return;
+            emitToUser(data.to, "call-renegotiate", {
+                from: userId,
+                signal: data.signal,
+            });
+        });
+
+        socket.on("call-renegotiate-answer", (data: { to: string; signal: unknown }) => {
+            if (!data?.to || !data?.signal) return;
+            emitToUser(data.to, "call-renegotiate-answer", {
+                from: userId,
+                signal: data.signal,
+            });
+        });
+
         socket.on("end-call", async (data: { to: string }) => {
             const callKey = getCallKey(userId, data.to);
             const existing = activeDirectCalls.get(callKey);
