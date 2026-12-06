@@ -16,6 +16,9 @@ const onlineUsers = new Map<string, Set<string>>();
 // Typing timeouts: `${userId}-${targetId}` -> timeout
 const typingTimeouts = new Map<string, NodeJS.Timeout>();
 
+// Grace timers for active calls during brief mobile Wi-Fi/4G switches: userId -> timeout
+const callDisconnectGraceTimers = new Map<string, NodeJS.Timeout>();
+
 // Active 1-on-1 calls for automatic call logging + replay when callee opens app from push notification
 const activeDirectCalls = new Map<
     string,
@@ -149,6 +152,13 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         existingSockets.add(socket.id);
         onlineUsers.set(userId, existingSockets);
 
+        // Cancel any pending call-disconnect grace timer if user reconnected quickly
+        const pendingGraceTimer = callDisconnectGraceTimers.get(userId);
+        if (pendingGraceTimer) {
+            clearTimeout(pendingGraceTimer);
+            callDisconnectGraceTimers.delete(userId);
+        }
+
         // Join personal rooms (both `user:<id>` and raw `<id>` for backward compatibility)
         socket.join(`user:${userId}`);
         socket.join(userId);
@@ -214,10 +224,19 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             });
         }
 
-        // Allow client to join a newly created conversation room
-        socket.on("join-conversation", (data: { conversationId: string }) => {
-            if (data?.conversationId) {
-                socket.join(`conversation:${data.conversationId}`);
+        // Allow client to join a newly created conversation room (verified participant only)
+        socket.on("join-conversation", async (data: { conversationId: string }) => {
+            if (!data?.conversationId) return;
+            try {
+                const isMember = await Conversation.exists({
+                    _id: data.conversationId,
+                    participants: userId,
+                });
+                if (isMember) {
+                    socket.join(`conversation:${data.conversationId}`);
+                }
+            } catch {
+                // Ignore malformed conversationId
             }
         });
 
@@ -331,22 +350,29 @@ export const initializeSocket = (httpServer: HTTPServer) => {
             }
         });
 
-        // Message delivered
+        // Message delivered (only non-sender participants of the conversation may mark delivered)
         socket.on("message-delivered", async (data: { messageId: string }) => {
+            if (!data?.messageId) return;
             try {
-                const message = await Message.findByIdAndUpdate(
-                    data.messageId,
-                    { status: MessageStatus.DELIVERED },
-                    { new: true }
-                );
+                const existing = await Message.findById(data.messageId).select("sender conversationId status");
+                if (!existing || existing.sender.toString() === userId) return;
 
-                if (message) {
-                    emitToUser(message.sender.toString(), "message-status-update", {
-                        messageId: data.messageId,
-                        conversationId: message.conversationId.toString(),
-                        status: MessageStatus.DELIVERED,
-                    });
+                const isMember = await Conversation.exists({
+                    _id: existing.conversationId,
+                    participants: userId,
+                });
+                if (!isMember) return;
+
+                if (existing.status === MessageStatus.SENT) {
+                    existing.status = MessageStatus.DELIVERED;
+                    await existing.save();
                 }
+
+                emitToUser(existing.sender.toString(), "message-status-update", {
+                    messageId: data.messageId,
+                    conversationId: existing.conversationId.toString(),
+                    status: MessageStatus.DELIVERED,
+                });
             } catch (error: any) {
                 socket.emit("error", { message: error.message });
             }
@@ -420,34 +446,36 @@ export const initializeSocket = (httpServer: HTTPServer) => {
                 }
 
                 const callKey = getCallKey(userId, data.userToCall);
+                const callerDisplayName = user?.name || data.name || "Caller";
+                const callerPicture = user?.picture || data.picture;
                 activeDirectCalls.set(callKey, {
                     callerId: userId,
                     calleeId: data.userToCall,
                     callType: cType,
                     startedAt: Date.now(),
                     signal: data.signalData,
-                    from: data.from,
-                    name: data.name,
-                    picture: data.picture,
+                    from: userId,
+                    name: callerDisplayName,
+                    picture: callerPicture,
                     queuedIceCandidates: [],
                 });
 
                 if (calleeOnline) {
                     emitToUser(data.userToCall, "call-user", {
                         signal: data.signalData,
-                        from: data.from,
-                        name: data.name,
-                        picture: data.picture,
+                        from: userId,
+                        name: callerDisplayName,
+                        picture: callerPicture,
                         callType: cType,
                     });
                 }
 
                 sendPushToUsers([data.userToCall], {
                     type: "call",
-                    callerName: data.name,
+                    callerName: callerDisplayName,
                     callType: cType,
                     title: `Incoming ${cType === "video" ? "Video" : "Audio"} Call`,
-                    body: `${data.name} is calling you on Oikko.me`,
+                    body: `${callerDisplayName} is calling you on Oikko.me`,
                     url: "/chat",
                     tag: `call-${userId}`,
                 });
@@ -550,9 +578,19 @@ export const initializeSocket = (httpServer: HTTPServer) => {
         // ==========================================
         socket.on(
             "group-call:join",
-            (data: { conversationId: string; callType: "video" | "audio" }) => {
+            async (data: { conversationId: string; callType: "video" | "audio" }) => {
                 const { conversationId, callType } = data;
                 if (!conversationId) return;
+
+                try {
+                    const isMember = await Conversation.exists({
+                        _id: conversationId,
+                        participants: userId,
+                    });
+                    if (!isMember) return;
+                } catch {
+                    return;
+                }
 
                 const callRoom = `call:${conversationId}`;
                 socket.join(callRoom);
@@ -659,26 +697,60 @@ export const initializeSocket = (httpServer: HTTPServer) => {
 
             // Only mark offline if ALL devices for this user disconnected
             if (!onlineUsers.has(userId)) {
-                // Clean up any active 1-on-1 call if caller/callee dropped completely
-                for (const [callKey, call] of activeDirectCalls.entries()) {
-                    if (call.callerId === userId || call.calleeId === userId) {
-                        const peerId = call.callerId === userId ? call.calleeId : call.callerId;
-                        activeDirectCalls.delete(callKey);
-                        emitToUser(peerId, "end-call", { from: userId });
-                        sendPushToUsers([peerId], {
-                            type: "call-ended",
-                            title: "Call ended",
-                            body: "",
-                        });
-                        if (!call.answeredAt) {
-                            await persistCallLog({
-                                callerId: call.callerId,
-                                calleeId: call.calleeId,
-                                callType: call.callType,
-                                outcome: "missed",
+                // Give a 10-second reconnect grace period so brief Wi-Fi/4G switches or
+                // Android background-to-foreground wakes do not drop active/ringing calls
+                const hasRelevantCall = Array.from(activeDirectCalls.values()).some(
+                    (call) =>
+                        call.callerId === userId ||
+                        (call.calleeId === userId && Boolean(call.answeredAt))
+                );
+
+                if (hasRelevantCall) {
+                    const prevTimer = callDisconnectGraceTimers.get(userId);
+                    if (prevTimer) clearTimeout(prevTimer);
+
+                    const graceTimer = setTimeout(async () => {
+                        callDisconnectGraceTimers.delete(userId);
+                        if (onlineUsers.has(userId)) return; // Reconnected in time!
+
+                        for (const [callKey, call] of activeDirectCalls.entries()) {
+                            const isCaller = call.callerId === userId;
+                            const isAnsweredCallee = call.calleeId === userId && Boolean(call.answeredAt);
+                            if (!isCaller && !isAnsweredCallee) continue;
+
+                            const peerId = isCaller ? call.calleeId : call.callerId;
+                            activeDirectCalls.delete(callKey);
+                            emitToUser(peerId, "end-call", { from: userId });
+                            sendPushToUsers([peerId], {
+                                type: "call-ended",
+                                title: "Call ended",
+                                body: "",
                             });
+
+                            if (call.answeredAt) {
+                                const durationSec = Math.max(
+                                    1,
+                                    Math.round((Date.now() - call.answeredAt) / 1000)
+                                );
+                                await persistCallLog({
+                                    callerId: call.callerId,
+                                    calleeId: call.calleeId,
+                                    callType: call.callType,
+                                    outcome: "completed",
+                                    durationSec,
+                                });
+                            } else {
+                                await persistCallLog({
+                                    callerId: call.callerId,
+                                    calleeId: call.calleeId,
+                                    callType: call.callType,
+                                    outcome: "missed",
+                                });
+                            }
                         }
-                    }
+                    }, 10_000);
+
+                    callDisconnectGraceTimers.set(userId, graceTimer);
                 }
 
                 typingTimeouts.forEach((timeout, key) => {
