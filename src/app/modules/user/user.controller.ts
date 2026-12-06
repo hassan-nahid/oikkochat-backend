@@ -5,17 +5,11 @@ import httpStatus from "http-status-codes"
 import { JwtPayload } from "jsonwebtoken"
 import { UserService } from "./user.service"
 import { emitToUser } from "../../socket/socket"
-import { OTPService } from "../otp/otp.service"
 import { envVars } from "../../config/env"
 
 
 const createUser = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
     const user = await UserService.createUser(req.body)
-
-    // Send OTP email non-blockingly so SMTP/Redis hiccups never fail account creation
-    void OTPService.sendOTP(user.email, user.name).catch((err) => {
-        console.warn("Non-blocking OTP email failed after registration:", err?.message || err)
-    })
 
     sendResponse(res,{
         success: true,
