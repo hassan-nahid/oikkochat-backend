@@ -11,14 +11,16 @@ import { envVars } from "../../config/env"
 
 const createUser = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
     const user = await UserService.createUser(req.body)
-    
-    // Send OTP email for verification
-    await OTPService.sendOTP(user.email, user.name)
-    
+
+    // Send OTP email non-blockingly so SMTP/Redis hiccups never fail account creation
+    void OTPService.sendOTP(user.email, user.name).catch((err) => {
+        console.warn("Non-blocking OTP email failed after registration:", err?.message || err)
+    })
+
     sendResponse(res,{
         success: true,
         statusCode: httpStatus.CREATED,
-        message: "User Created Successfully. Please check your email for verification code.",
+        message: "Account created successfully. You can sign in now.",
         data: {
             email: user.email,
             name: user.name
